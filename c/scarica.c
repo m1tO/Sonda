@@ -96,6 +96,8 @@ fine:
 #else
 // ================================================================== Linux: libcurl
 #include <curl/curl.h>
+#include <strings.h>
+#include <unistd.h>
 
 typedef struct {
     FILE *f; uint64_t gia, fatto, totale; int stato_ok, annullato, rotto;

@@ -201,13 +201,13 @@ void etichette_metti(Etichette *e, const char *chiave, const char *valore) {
         if (!valore || !*valore) {
             free(e->chiavi[i]); free(e->valori[i]);
             e->chiavi[i] = e->chiavi[e->n - 1]; e->valori[i] = e->valori[e->n - 1]; e->n--;
-        } else { free(e->valori[i]); e->valori[i] = _strdup(valore); }
+        } else { free(e->valori[i]); e->valori[i] = strdup(valore); }
         return;
     }
     if (!valore || !*valore) return;
     e->chiavi = realloc(e->chiavi, sizeof(char *) * (e->n + 1));
     e->valori = realloc(e->valori, sizeof(char *) * (e->n + 1));
-    e->chiavi[e->n] = _strdup(chiave); e->valori[e->n] = _strdup(valore); e->n++;
+    e->chiavi[e->n] = strdup(chiave); e->valori[e->n] = strdup(valore); e->n++;
 }
 
 void etichette_libera(Etichette *e) {

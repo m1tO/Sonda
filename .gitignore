@@ -10,6 +10,8 @@ DIARIO.md
 c/llama.cpp/
 c/obj/
 c/dist/
+c/dist-linux/
+c/obj-linux/
 *.exe
 *.dll
 *.bin

@@ -1,6 +1,7 @@
 // Dati che restano tra una sessione e l'altra: l'indice degli esempi e le etichette.
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 
 // ------------------------------------------------------------------ indice
 // Per ogni feature: le TOP occorrenze piu' forti nel corpus (frase, posizione, valore)

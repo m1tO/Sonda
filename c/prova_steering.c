@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "piattaforma.h"
 static void stampa(const char *t, void *ud) { (void)ud; fputs(t, stdout); fflush(stdout); }
 int main(int argc, char **argv) {
     char err[512];
@@ -18,9 +19,9 @@ int main(int argc, char **argv) {
         float forza = (float)atof(argv[a]);
         for (int i = 0; i < s.d_model; i++) v[i] = forza * dir[i];
         printf("forza %4.0f:  %s", forza, argv[5]);
-        clock_t t0 = clock();
+        double t0 = pt_adesso();
         int n = motore_genera(m, argv[5], strato, forza ? v : NULL, 35, 0, 0, 1.15f, stampa, NULL, NULL);
-        printf("\n   (%d token in %.1f s)\n", n, (double)(clock() - t0) / CLOCKS_PER_SEC);
+        printf("\n   (%d token in %.1f s)\n", n, pt_adesso() - t0);
     }
     return 0;
 }

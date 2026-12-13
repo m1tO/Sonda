@@ -5,13 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "piattaforma.h"
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "uso: %s layerN.sae.pt vettori.bin\n", argv[0]); return 1; }
-    clock_t t0 = clock();
+    double t0 = pt_adesso();
     Sae s;
     if (sae_apri(&s, argv[1])) { fprintf(stderr, "SAE: %s\n", s.errore); return 1; }
-    printf("SAE aperto in %.3f s: %d feature, vettori da %d\n", (double)(clock() - t0) / CLOCKS_PER_SEC, s.d_sae, s.d_model);
+    printf("SAE aperto in %.3f s: %d feature, vettori da %d\n", pt_adesso() - t0, s.d_sae, s.d_model);
 
     FILE *f = fopen(argv[2], "rb"); int n, d;
     fread(&n, 4, 1, f); fread(&d, 4, 1, f);
@@ -22,7 +23,7 @@ int main(int argc, char **argv) {
     float *ric = malloc(sizeof(float) * d), *media = calloc(d, sizeof(float));
     for (int i = 1; i < n; i++) for (int j = 0; j < d; j++) media[j] += h[(size_t)i * d + j] / (n - 1);
     double err = 0, tot = 0;
-    t0 = clock();
+    t0 = pt_adesso();
     int *I = malloc(sizeof(int) * n * 50), *acc = malloc(sizeof(int) * n); float *V = malloc(sizeof(float) * n * 50);
     sae_codifica_molti(&s, h, n, 50, I, V, acc);
     for (int i = 1; i < n; i++) {             // primo token escluso (pozzo dell'attenzione)
@@ -33,7 +34,7 @@ int main(int argc, char **argv) {
         for (int j = 0; j < 6; j++) printf(" %d:%.0f", I[i * 50 + j], V[i * 50 + j]);
         printf("\n");
     }
-    printf("SAE su %d token: %.3f s\n", n - 1, (double)(clock() - t0) / CLOCKS_PER_SEC);
+    printf("SAE su %d token: %.3f s\n", n - 1, pt_adesso() - t0);
     printf("Varianza NON spiegata (materia oscura): %.1f%%\n", 100 * err / tot);
     sae_chiudi(&s);
     return 0;
