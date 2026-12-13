@@ -1,7 +1,6 @@
 // Il corpus: i testi su cui si costruisce l'indice degli esempi.
 #pragma once
 #include <stdint.h>
-#include <wchar.h>
 #include "scarica.h"
 
 // Un pezzo non supera questi byte: i testi lunghi si spezzano a fine riga o a fine frase,
@@ -15,8 +14,8 @@ char **corpus_pezzi(const char *testo, int *n);
 void   corpus_libera(char **pezzi, int n);
 
 // Riunisce dei file di testo dell'utente in un corpus (UTF-8, blocchi separati da righe vuote).
-// I file non UTF-8 vengono letti come Windows-1252. 0 = ok.
-int corpus_importa(const wchar_t **file, int n_file, const char *destinazione, const volatile int *stop,
+// Percorsi in UTF-8. I file non UTF-8 vengono letti come Windows-1252. 0 = ok.
+int corpus_importa(const char **file, int n_file, const char *destinazione, const volatile int *stop,
                    char *errore, int n_errore);
 
 // Scarica il corpus dal web (Wikipedia, FineWeb, codice Python) dall'API pubblica di Hugging Face.

@@ -15,8 +15,7 @@ typedef struct {
     const float *b_enc;   // d_sae
     const float *W_dec;   // d_model x d_sae  (colonna f = "freccia di scrittura", norma 1)
     const float *b_dec;   // d_model
-    void *mappa_;         // interno: file mappato
-    void *h_file_, *h_map_;
+    void *mappa_;         // interno: file mappato (PtMappa)
     struct SaeGpu *gpu;
     char errore[256];
 } Sae;

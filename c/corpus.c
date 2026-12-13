@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "piattaforma.h"
 
 // ------------------------------------------------------------------ pezzi
 static void aggiungi(char ***v, int *n, int *cap, const char *a, size_t l) {
@@ -80,38 +80,68 @@ void corpus_libera(char **pezzi, int n) {
 }
 
 // ------------------------------------------------------------------ i testi dell'utente
+// Conversioni senza il sistema operativo, cosi' sono uguali su Windows e Linux.
+static size_t metti_utf8(char *o, uint32_t cp) {
+    if (cp < 0x80) { o[0] = (char)cp; return 1; }
+    if (cp < 0x800) { o[0] = (char)(0xC0 | cp >> 6); o[1] = (char)(0x80 | (cp & 63)); return 2; }
+    if (cp < 0x10000) { o[0] = (char)(0xE0 | cp >> 12); o[1] = (char)(0x80 | (cp >> 6 & 63)); o[2] = (char)(0x80 | (cp & 63)); return 3; }
+    o[0] = (char)(0xF0 | cp >> 18); o[1] = (char)(0x80 | (cp >> 12 & 63)); o[2] = (char)(0x80 | (cp >> 6 & 63)); o[3] = (char)(0x80 | (cp & 63));
+    return 4;
+}
+static int utf8_valido(const unsigned char *p, size_t n) {
+    for (size_t i = 0; i < n;) {
+        unsigned c = p[i];
+        int k = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+        if (k < 0 || (k == 1 && c < 0xC2) || i + k >= n + (k == 0)) return 0;
+        uint32_t cp = k ? c & (0x3F >> k) : c;
+        for (int j = 1; j <= k; j++) { if ((p[i + j] & 0xC0) != 0x80) return 0; cp = cp << 6 | (p[i + j] & 63); }
+        if ((k == 2 && cp < 0x800) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp < 0xE000)) return 0;
+        i += k + 1;
+    }
+    return 1;
+}
+// Windows-1252: come Latin-1, tranne 0x80-0x9F
+static const uint16_t CP1252[32] = {
+    0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+    0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178};
+
 static char *in_utf8(const char *b, size_t n) {
-    if (n >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3)) { b += 3; n -= 3; }
-    if (n >= 2 && (unsigned char)b[0] == 0xFF && (unsigned char)b[1] == 0xFE) {   // UTF-16 (Blocco note "Unicode")
-        int nw = (int)((n - 2) / 2);
-        int k = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)(b + 2), nw, NULL, 0, NULL, NULL);
-        char *o = malloc(k + 1); WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)(b + 2), nw, o, k, NULL, NULL); o[k] = 0;
+    const unsigned char *u = (const unsigned char *)b;
+    if (n >= 3 && !memcmp(b, "\xEF\xBB\xBF", 3)) { u += 3; n -= 3; }
+    if (n >= 2 && u[0] == 0xFF && u[1] == 0xFE) {   // UTF-16 (Blocco note "Unicode")
+        size_t nw = (n - 2) / 2;
+        char *o = malloc(nw * 3 + 1), *q = o;
+        for (size_t i = 0; i < nw; i++) {
+            uint32_t c = u[2 + 2 * i] | (uint32_t)u[3 + 2 * i] << 8;
+            if (c >= 0xD800 && c < 0xDC00 && i + 1 < nw) {
+                uint32_t d = u[4 + 2 * i] | (uint32_t)u[5 + 2 * i] << 8;
+                if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+            }
+            if (c >= 0xD800 && c < 0xE000) c = 0xFFFD;
+            q += metti_utf8(q, c);
+        }
+        *q = 0;
         return o;
     }
-    if (n == 0 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, b, (int)n, NULL, 0) > 0) {
-        char *o = malloc(n + 1); memcpy(o, b, n); o[n] = 0; return o;
-    }
-    int nw = MultiByteToWideChar(1252, 0, b, (int)n, NULL, 0);
-    wchar_t *w = malloc(sizeof(wchar_t) * nw); MultiByteToWideChar(1252, 0, b, (int)n, w, nw);
-    int k = WideCharToMultiByte(CP_UTF8, 0, w, nw, NULL, 0, NULL, NULL);
-    char *o = malloc(k + 1); WideCharToMultiByte(CP_UTF8, 0, w, nw, o, k, NULL, NULL); o[k] = 0;
-    free(w);
+    if (utf8_valido(u, n)) { char *o = malloc(n + 1); memcpy(o, u, n); o[n] = 0; return o; }
+    char *o = malloc(n * 3 + 1), *q = o;
+    for (size_t i = 0; i < n; i++) q += metti_utf8(q, u[i] >= 0x80 && u[i] < 0xA0 ? CP1252[u[i] - 0x80] : u[i]);
+    *q = 0;
     return o;
 }
 
-int corpus_importa(const wchar_t **file, int n_file, const char *destinazione, const volatile int *stop,
+int corpus_importa(const char **file, int n_file, const char *destinazione, const volatile int *stop,
                    char *errore, int n_errore) {
-    wchar_t wd[1024]; MultiByteToWideChar(CP_UTF8, 0, destinazione, -1, wd, 1024);
-    wchar_t tmp[1060];
-    swprintf(tmp, 1060, L"%ls.%lu.part", wd, GetCurrentProcessId());
-    FILE *o = _wfopen(tmp, L"wb");
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.%08x.part", destinazione, (unsigned)(pt_adesso() * 1e6));
+    FILE *o = pt_fopen(tmp, "wb");
     if (!o) { snprintf(errore, n_errore, "non riesco a scrivere il corpus"); return -1; }
     int pezzi = 0;
     for (int i = 0; i < n_file; i++) {
         if (stop && *stop) break;
-        FILE *f = _wfopen(file[i], L"rb");
+        FILE *f = pt_fopen(file[i], "rb");
         if (!f) { snprintf(errore, n_errore, "non riesco ad aprire il file %d", i+1); goto errore_file; }
-        _fseeki64(f, 0, SEEK_END); int64_t l = _ftelli64(f); rewind(f);
+        int64_t l = pt_dimensione(file[i]);
         if (!l) { fclose(f); continue; }
         if (l < 0 || l > (200LL << 20)) {
             fclose(f); snprintf(errore, n_errore, "file %d non leggibile o oltre 200 MiB", i+1); goto errore_file;
@@ -129,11 +159,12 @@ int corpus_importa(const wchar_t **file, int n_file, const char *destinazione, c
     if (stop && *stop) { snprintf(errore, n_errore, "operazione annullata"); goto errore_file; }
     if (!pezzi) { snprintf(errore, n_errore, "nei file scelti non c'è testo"); goto errore_file; }
     int ok = !ferror(o);
-    if (!fclose(o) && ok && MoveFileW(tmp, wd)) return 0;
+    // senza sovrascrivere un corpus che c'e' gia'
+    if (!fclose(o) && ok && !pt_esiste(destinazione) && pt_rinomina(tmp, destinazione) == 0) return 0;
     snprintf(errore, n_errore, "non riesco a salvare il nuovo corpus");
-    DeleteFileW(tmp); return -1;
+    pt_cancella(tmp); return -1;
 errore_file:
-    fclose(o); DeleteFileW(tmp); return -1;
+    fclose(o); pt_cancella(tmp); return -1;
 }
 
 // ------------------------------------------------------------------ il testo dal web
@@ -204,9 +235,7 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
     char tmp[1024], part[1024];
     snprintf(tmp, sizeof tmp, "%s.json", destinazione);
     snprintf(part, sizeof part, "%s.part", destinazione);
-    wchar_t wpart[1024], wtmp[1024];
-    MultiByteToWideChar(CP_UTF8, 0, part, -1, wpart, 1024); MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, 1024);
-    FILE *o = _wfopen(wpart, L"wb");
+    FILE *o = pt_fopen(part, "wb");
     if (!o) { snprintf(errore, n_errore, "non riesco a scrivere %s", part); return -1; }
     int fatti = 0, testi = 0, esito = 0;
     int per_fonte[N_FONTI] = {0};
@@ -222,16 +251,16 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
                      F->dataset, F->config, off, F->chiedi);
             char err[256] = ""; int s = -1;
             for (int tentativo = 0; tentativo < 3 && s != 0; tentativo++) {
-                DeleteFileW(wtmp);
+                pt_cancella(tmp);
                 char tmp_part[1100]; snprintf(tmp_part, sizeof tmp_part, "%s.part", tmp);
-                wchar_t w2[1100]; MultiByteToWideChar(CP_UTF8, 0, tmp_part, -1, w2, 1100); DeleteFileW(w2);
+                pt_cancella(tmp_part);
                 s = scarica_file(url, tmp, NULL, NULL, err, sizeof err);
                 if (s == 1) break;
-                if (s != 0) Sleep(1500);
+                if (s != 0) pt_dormi(1500);
             }
             if (s != 0) { esito = s == 1 ? 1 : -1; snprintf(errore, n_errore, "%s: %s", F->nome, err); break; }
             char *j = leggi_file(tmp, NULL);
-            DeleteFileW(wtmp);
+            pt_cancella(tmp);
             if (!j) { esito = -1; snprintf(errore, n_errore, "%s: risposta vuota", F->nome); break; }
             if (!strstr(j, "\"rows\"")) { esito = -1; snprintf(errore, n_errore, "%s: risposta inattesa dall'API", F->nome); free(j); break; }
             int presi = 0;
@@ -259,27 +288,25 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
         snprintf(errore, n_errore, "corpus vuoto o scrittura incompleta"); esito = -1;
     }
     if (!esito && prog && prog(totale, totale, "salvataggio", ud)) esito = 1;
-    if (esito) { DeleteFileW(wpart); return esito; }
-    wchar_t wd[1024]; MultiByteToWideChar(CP_UTF8, 0, destinazione, -1, wd, 1024);
+    if (esito) { pt_cancella(part); return esito; }
     // da dove viene ogni testo, con le licenze
     if (file_fonti) {
-        wchar_t wf[1024]; MultiByteToWideChar(CP_UTF8, 0, file_fonti, -1, wf, 1024);
-        FILE *f = _wfopen(wf, L"wb");
+        FILE *f = pt_fopen(file_fonti, "wb");
         int salvato = 0;
         if (f) {
-            SYSTEMTIME st; GetLocalTime(&st);
+            int g, m, a; pt_oggi(&g, &m, &a);
             fprintf(f, "Testo dal web per Sonda: %d testi, scaricati il %02d/%02d/%04d dall'API pubblica di Hugging Face.\n"
                        "Ogni testo e' tagliato a %d byte. Righe sparse su tutta la raccolta, sempre le stesse.\n\n",
-                    testi, st.wDay, st.wMonth, st.wYear, CORPUS_MAX_PEZZO);
+                    testi, g, m, a, CORPUS_MAX_PEZZO);
             for (int i = 0; i < N_FONTI; i++)
                 fprintf(f, "- %s: %d testi da %s (%s), licenza %s\n", FONTI[i].nome, per_fonte[i], FONTI[i].dataset, FONTI[i].config, FONTI[i].licenza);
             int ok = !ferror(f);
             salvato = fclose(f) == 0 && ok;
-            if (!salvato) DeleteFileW(wf);
+            if (!salvato) pt_cancella(file_fonti);
         }
-        if (!salvato) { DeleteFileW(wpart); snprintf(errore, n_errore, "non riesco a salvare le fonti"); return -1; }
+        if (!salvato) { pt_cancella(part); snprintf(errore, n_errore, "non riesco a salvare le fonti"); return -1; }
     }
-    if (!MoveFileExW(wpart, wd, MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(wpart); snprintf(errore, n_errore, "non riesco a salvare il corpus"); return -1; }
+    if (pt_rinomina(part, destinazione)) { pt_cancella(part); snprintf(errore, n_errore, "non riesco a salvare il corpus"); return -1; }
     if (prog) prog(totale, totale, "fatto", ud);
     return 0;
 }

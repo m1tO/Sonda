@@ -17,9 +17,9 @@ gcc $FL -O3 -DSUFFISSO=_avx2 -mavx2 -mfma -c sae_kern.c -o obj/k2.o
 gcc $FL -O3 -DSUFFISSO=_base -c sae_kern.c -o obj/k0.o
 windres sonda.rc -O coff -o obj/sonda_res.o
 gcc $FL -fopenmp -municode -mwindows -I$L/include -I$L/ggml/include \
-    sonda.c motore.c sae.c dati.c scarica.c corpus.c obj/k512.o obj/k2.o obj/k0.o obj/sonda_res.o -o dist/Sonda.exe \
+    sonda.c motore.c sae.c dati.c scarica.c corpus.c piattaforma.c obj/k512.o obj/k2.o obj/k0.o obj/sonda_res.o -o dist/Sonda.exe \
     $B/src/libllama.dll.a $B/ggml/src/libggml.dll.a $B/ggml/src/libggml-base.dll.a \
-    -lwinhttp -lbcrypt -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lm
+    -lwinhttp -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lm
 cp $B/bin/*.dll dist/
 cp ../corpus.txt dist/
 for opzione in "$@"; do
@@ -30,7 +30,7 @@ for opzione in "$@"; do
             ;;
         --test)
             gcc $FL -fopenmp -I$L/include -I$L/ggml/include \
-                prova_cuda.c motore.c sae.c obj/k512.o obj/k2.o obj/k0.o -o dist/prova_cuda.exe \
+                prova_cuda.c motore.c sae.c piattaforma.c obj/k512.o obj/k2.o obj/k0.o -o dist/prova_cuda.exe \
                 $B/src/libllama.dll.a $B/ggml/src/libggml.dll.a $B/ggml/src/libggml-base.dll.a \
                 -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lm
             ;;

@@ -3,16 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "piattaforma.h"
 
-static FILE *apri(const char *percorso, const wchar_t *modo) {
-    wchar_t w[1024];
-    MultiByteToWideChar(CP_UTF8, 0, percorso, -1, w, 1024);
-    return _wfopen(w, modo);
-}
+static FILE *apri(const char *percorso, const char *modo) { return pt_fopen(percorso, modo); }
 
 char *leggi_file(const char *percorso, size_t *n) {
-    FILE *f = apri(percorso, L"rb");
+    FILE *f = apri(percorso, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END)) { fclose(f); return NULL; }
     long l = ftell(f);
@@ -55,10 +51,9 @@ static const char MAGIA1[8] = {'S', 'O', 'N', 'D', 'A', 'I', 'X', '1'};
 
 int indice_salva(const Indice *ix, const char *percorso) {
     // Il vecchio indice rimane valido anche se l'app viene chiusa durante la scrittura.
-    wchar_t dest[1024], tmp[1060];
-    if (!MultiByteToWideChar(CP_UTF8, 0, percorso, -1, dest, 1024)) return -1;
-    swprintf(tmp, 1060, L"%ls.%lu.tmp", dest, GetCurrentProcessId());
-    FILE *f = _wfopen(tmp, L"wb");
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.%08x.tmp", percorso, (unsigned)(pt_adesso() * 1e6));
+    FILE *f = pt_fopen(tmp, "wb");
     if (!f) return -1;
     int top = INDICE_TOP;
     fwrite(MAGIA, 1, 8, f);
@@ -70,13 +65,13 @@ int indice_salva(const Indice *ix, const char *percorso) {
     fwrite(ix->conteggi, 4, ix->d_sae, f);
     fwrite(ix->occ, sizeof(Occorrenza), (size_t)ix->d_sae * top, f);
     int ok = !ferror(f);
-    if (fclose(f) == 0 && ok && MoveFileExW(tmp, dest, MOVEFILE_REPLACE_EXISTING)) return 0;
-    DeleteFileW(tmp);
+    if (fclose(f) == 0 && ok && pt_rinomina(tmp, percorso) == 0) return 0;
+    pt_cancella(tmp);
     return -1;
 }
 
 Indice *indice_carica(const char *percorso) {
-    FILE *f = apri(percorso, L"rb");
+    FILE *f = apri(percorso, "rb");
     if (!f) return NULL;
     char m[8]; int d, top, n; int64_t nt = 0;
     if (fread(m, 1, 8, f) != 8 || (memcmp(m, MAGIA, 8) && memcmp(m, MAGIA1, 8)) || fread(&d, 4, 1, f) != 1 || fread(&top, 4, 1, f) != 1 ||
@@ -181,7 +176,7 @@ int etichette_salva(const Etichette *e, const char *percorso) {
     for (int i = 0; i < e->n; i++) { ord[i] = malloc(sizeof(char *) * 2); ord[i][0] = e->chiavi[i]; ord[i][1] = e->valori[i]; }
     qsort(ord, e->n, sizeof(char **), per_chiave);
     char tmp[1024]; snprintf(tmp, sizeof tmp, "%s.tmp", percorso);
-    FILE *f = apri(tmp, L"wb");
+    FILE *f = apri(tmp, "wb");
     if (!f) { for (int i = 0; i < e->n; i++) free(ord[i]); free(ord); return -1; }
     fputs(e->n ? "{\n" : "{", f);
     for (int i = 0; i < e->n; i++) {
@@ -192,10 +187,7 @@ int etichette_salva(const Etichette *e, const char *percorso) {
     fputs("}", f);
     free(ord);
     fclose(f);
-    wchar_t a[1024], b[1024];
-    MultiByteToWideChar(CP_UTF8, 0, tmp, -1, a, 1024);
-    MultiByteToWideChar(CP_UTF8, 0, percorso, -1, b, 1024);
-    return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+    return pt_rinomina(tmp, percorso);
 }
 
 const char *etichette_trova(const Etichette *e, const char *chiave) {

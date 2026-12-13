@@ -1,8 +1,12 @@
 #include "scarica.h"
+#include "piattaforma.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+// ================================================================== Windows: WinHTTP
 #include <windows.h>
 #include <winhttp.h>
 
@@ -89,34 +93,84 @@ fine:
     return esito;
 }
 
-// ------------------------------------------------------------------ impronta SHA-256
-#include <bcrypt.h>
-int impronta_sha256(const char *percorso, char hex[65], ScaricaProgresso prog, void *ud) {
-    wchar_t w[1024]; MultiByteToWideChar(CP_UTF8, 0, percorso, -1, w, 1024);
-    HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (f == INVALID_HANDLE_VALUE) return -1;
-    LARGE_INTEGER dim; GetFileSizeEx(f, &dim);
-    BCRYPT_ALG_HANDLE alg = NULL; BCRYPT_HASH_HANDLE h = NULL;
-    int esito = -1;
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) != 0) goto fine;
-    if (BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) != 0) goto fine;
-    enum { BUF = 8 << 20 };
-    unsigned char *b = malloc(BUF);
-    uint64_t fatto = 0; DWORD ultimo = 0, letti;
-    while (ReadFile(f, b, BUF, &letti, NULL) && letti) {
-        BCryptHashData(h, b, letti, 0);
-        fatto += letti;
-        DWORD ora = GetTickCount();
-        if (prog && ora - ultimo > 200) { ultimo = ora; if (prog(fatto, (uint64_t)dim.QuadPart, ud)) { free(b); esito = 1; goto fine; } }
+#else
+// ================================================================== Linux: libcurl
+#include <curl/curl.h>
+
+typedef struct {
+    FILE *f; uint64_t gia, fatto, totale; int stato_ok, annullato, rotto;
+    ScaricaProgresso prog; void *ud; double ultimo;
+} Dl;
+
+static size_t scrivi(char *p, size_t a, size_t b, void *u) {
+    Dl *d = u;
+    long codice = 0; (void)codice;
+    if (!d->stato_ok) return 0;
+    size_t n = a * b;
+    if (fwrite(p, 1, n, d->f) != n) { d->rotto = 2; return 0; }
+    d->fatto += n;
+    double ora = pt_adesso();
+    if (d->prog && (ora - d->ultimo > 0.15 || d->fatto == d->totale)) {
+        d->ultimo = ora;
+        if (d->prog(d->fatto, d->totale, d->ud)) { d->annullato = 1; return 0; }
     }
-    free(b);
-    unsigned char d[32];
-    if (BCryptFinishHash(h, d, 32, 0) != 0) goto fine;
-    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", d[i]);
-    esito = 0;
-fine:
-    if (h) BCryptDestroyHash(h);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    CloseHandle(f);
-    return esito;
+    return n;
+}
+// Lo stato HTTP e la lunghezza arrivano nelle intestazioni: si decide li' se ripartire da capo.
+static size_t intestazione(char *p, size_t a, size_t b, void *u) {
+    Dl *d = u; size_t n = a * b;
+    if (n > 5 && !strncmp(p, "HTTP/", 5)) {
+        const char *sp = memchr(p, ' ', n);
+        int st = sp ? atoi(sp + 1) : 0;
+        d->stato_ok = st == 200 || st == 206;
+        if (st == 200) { d->gia = 0; d->fatto = 0; if (d->f) { fflush(d->f); if (ftruncate(fileno(d->f), 0) == 0) rewind(d->f); } }
+        if (st >= 300 && st < 400) d->stato_ok = 0;   // redirect: aspetta la risposta vera
+    } else if (n > 15 && !strncasecmp(p, "content-length:", 15) && d->stato_ok) {
+        d->totale = d->gia + strtoull(p + 15, NULL, 10);
+    }
+    return n;
+}
+
+int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void *ud, char *errore, int n_errore) {
+    static int inizio = 0;
+    if (!inizio) { curl_global_init(CURL_GLOBAL_DEFAULT); inizio = 1; }
+    char parte[1100]; snprintf(parte, sizeof parte, "%s.part", dest);
+    Dl d = {0}; d.prog = prog; d.ud = ud;
+    int64_t g = pt_dimensione(parte);
+    d.gia = g > 0 ? (uint64_t)g : 0; d.fatto = d.gia;
+    d.f = fopen(parte, d.gia ? "ab" : "wb");
+    if (!d.f) { snprintf(errore, n_errore, "non riesco a scrivere %s", parte); return -1; }
+    CURL *c = curl_easy_init();
+    if (!c) { fclose(d.f); snprintf(errore, n_errore, "libcurl non parte"); return -1; }
+    char range[64];
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "Sonda/1.0");
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");   // mai da https a http
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, scrivi);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &d);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, intestazione);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &d);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);
+    if (d.gia) { snprintf(range, sizeof range, "%llu-", (unsigned long long)d.gia); curl_easy_setopt(c, CURLOPT_RANGE, range); }
+    CURLcode r = curl_easy_perform(c);
+    long st = 0; curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &st);
+    curl_easy_cleanup(c);
+    int chiuso = fclose(d.f);
+    if (d.annullato) return 1;
+    if (st == 416) { pt_cancella(parte); snprintf(errore, n_errore, "file parziale non valido, riprova"); return -1; }
+    if (st != 200 && st != 206) { snprintf(errore, n_errore, st ? "il server ha risposto %ld" : "il server non risponde", st); return -1; }
+    if (d.rotto == 2 || chiuso) { snprintf(errore, n_errore, "disco pieno?"); return -1; }
+    if (r != CURLE_OK) { snprintf(errore, n_errore, "connessione interrotta: riprova, riprende da dove era (%s)", curl_easy_strerror(r)); return -1; }
+    if (d.totale && d.fatto != d.totale) { snprintf(errore, n_errore, "scaricato solo in parte: riprova"); return -1; }
+    if (pt_rinomina(parte, dest)) { snprintf(errore, n_errore, "non riesco a rinominare il file"); return -1; }
+    return 0;
+}
+#endif
+
+// ------------------------------------------------------------------ impronta SHA-256
+int impronta_sha256(const char *percorso, char hex[65], ScaricaProgresso prog, void *ud) {
+    return pt_sha256_file(percorso, hex, prog, ud);
 }

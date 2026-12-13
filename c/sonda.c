@@ -682,7 +682,12 @@ static void lav_importa(void *arg) {
         free(id);
     }
     stato_da_thread(L"Importo %d file…", n);
-    if (corpus_importa(file, n, dest, &G.ferma_lavoro, err, sizeof err)) {
+    char **file8 = malloc(sizeof(char *) * n);
+    for (int i = 0; i < n; i++) file8[i] = U8(file[i]);
+    int r_imp = corpus_importa((const char **)file8, n, dest, &G.ferma_lavoro, err, sizeof err);
+    for (int i = 0; i < n; i++) free(file8[i]);
+    free(file8);
+    if (r_imp) {
         wchar_t *e = W(err); errore_da_thread(L"Importazione non riuscita · %ls", e); free(e); free(id);
     } else PostMessageW(G.win, WM_CORPUS, 0, (LPARAM)id);
     if (multipli) for (int i = 0; i < n; i++) free((void *)file[i]);

@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "piattaforma.h"
 
 #define N_CTX 2048
 
@@ -62,23 +62,10 @@ static bool gancio(struct ggml_tensor *t, bool ask, void *ud) {
 
 static void silenzio(enum ggml_log_level l, const char *s, void *u) {
     (void)u;
-    if (l >= GGML_LOG_LEVEL_ERROR) OutputDebugStringA(s);
+    if (l >= GGML_LOG_LEVEL_ERROR) pt_debug(s);
 }
 
-static int core_fisici(void) {
-    DWORD len = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
-    char *b = malloc(len);
-    int n = 0;
-    if (b && GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)b, &len)) {
-        for (DWORD o = 0; o < len;) {
-            PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX p = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(b + o);
-            n++; o += p->Size;
-        }
-    }
-    free(b);
-    return n > 0 ? n : 4;
-}
+static int core_fisici(void) { return pt_core_fisici(); }
 
 static int solo_cpu(void) {
     const char *v = getenv("SONDA_CUDA");
@@ -86,29 +73,19 @@ static int solo_cpu(void) {
 }
 
 static void carica_backend(void) {
-    wchar_t dir[MAX_PATH + 32];
-    DWORD len = GetModuleFileNameW(NULL, dir, MAX_PATH);
-    if (!len || len >= MAX_PATH) return;
-    wchar_t *sl = wcsrchr(dir, L'\\');
-    if (!sl) return;
-    *sl = 0;
-    char utf8[1200];
-    WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof utf8, NULL, NULL);
-    ggml_backend_load_all_from_path(utf8);
+    char dir[1200];
+    if (!pt_cartella_exe(dir, sizeof dir)) return;
+    ggml_backend_load_all_from_path(dir);
     if (solo_cpu() || ggml_backend_reg_by_name("CUDA")) return;
     // Evita di caricare centinaia di MB sui PC senza driver NVIDIA.
-    HMODULE driver = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    void *driver = pt_driver_nvidia();
     if (!driver) { registra("CUDA: driver NVIDIA assente"); return; }
-    wcscpy(sl, L"\\cuda\\ggml-cuda.dll");
-    HMODULE plugin = LoadLibraryExW(dir, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                   LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (plugin) {
-        wcscpy(sl, L"\\cuda");
-        WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof utf8, NULL, NULL);
-        ggml_backend_load_all_from_path(utf8); // controlla l'ABI e conserva il proprio riferimento
-        FreeLibrary(plugin);
-    } else registra("CUDA: modulo non disponibile (Windows %lu)", GetLastError());
-    FreeLibrary(driver);
+    char cuda[1300]; snprintf(cuda, sizeof cuda, "%s" PT_SEP_S "cuda", dir);
+    void *plugin = pt_precarica_cuda(cuda);
+    ggml_backend_load_all_from_path(cuda);   // controlla l'ABI e conserva il proprio riferimento
+    if (!ggml_backend_reg_by_name("CUDA")) registra("CUDA: modulo non disponibile in %s", cuda);
+    pt_libera_libreria(plugin);
+    pt_libera_libreria(driver);
 }
 
 static ggml_backend_dev_t scegli_cuda(size_t *libera) {
@@ -339,7 +316,7 @@ int motore_genera(Motore *m, const char *prompt, int strato, const float *vettor
     float *logit = malloc(sizeof(float) * m->n_vocab);
     char acc[512]; int n_acc = 0;
     int r = llama_decode(m->gen, llama_batch_get_one(tok, n));
-    registra("genera: strato %d vettore %s, prompt %d token, decode=%d, thread %lu", strato, cv ? "si" : "no", n, r, GetCurrentThreadId());
+    registra("genera: strato %d vettore %s, prompt %d token, decode=%d", strato, cv ? "si" : "no", n, r);
     if (cv) { double q = 0; for (int i = 0; i < m->n_embd; i++) q += (double)vettore[i] * vettore[i]; registra("  lunghezza vettore %.4f primo %.6f", sqrt(q), vettore[0]); }
     int prodotti = 0;
     while (r == 0 && prodotti < max_nuovi && !(stop && *stop)) {

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "piattaforma.h"
 #include <omp.h>
 
 // ------------------------------------------------------- cicli per processore
@@ -149,16 +149,14 @@ static int pkl_leggi(const uint8_t *p, size_t n, Tensore *t, int max) {
 // ----------------------------------------------------------------- API
 int sae_apri(Sae *s, const char *percorso) {
     memset(s, 0, sizeof *s);
-    HANDLE f = CreateFileA(percorso, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { snprintf(s->errore, 256, "non trovo %s", percorso); return -1; }
-    LARGE_INTEGER dim; GetFileSizeEx(f, &dim);
-    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READONLY, 0, 0, NULL);
-    const uint8_t *b = m ? MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
-    if (!b) { CloseHandle(f); snprintf(s->errore, 256, "non riesco a mappare il file"); return -1; }
-    s->h_file_ = f; s->h_map_ = m; s->mappa_ = (void *)b;
+    if (!pt_esiste(percorso)) { snprintf(s->errore, 256, "non trovo %s", percorso); return -1; }
+    PtMappa *mp = calloc(1, sizeof *mp);
+    if (pt_mappa(percorso, mp)) { free(mp); snprintf(s->errore, 256, "non riesco a mappare il file"); return -1; }
+    s->mappa_ = mp;
+    const uint8_t *b = mp->dati;
 
     Voce v[64];
-    int nv = zip_indice(b, (uint64_t)dim.QuadPart, v, 64);
+    int nv = zip_indice(b, mp->dim, v, 64);
     if (nv <= 0) { snprintf(s->errore, 256, "il file non e' uno zip di PyTorch"); sae_chiudi(s); return -1; }
     const Voce *pkl = NULL;
     for (int i = 0; i < nv; i++) {
@@ -283,10 +281,8 @@ static int calcola_gpu(SaeGpu *g, const float *h, int n, float *pre) {
 
 void sae_chiudi(Sae *s) {
     libera_gpu(s);
-    if (s->mappa_) UnmapViewOfFile(s->mappa_);
-    if (s->h_map_) CloseHandle(s->h_map_);
-    if (s->h_file_) CloseHandle(s->h_file_);
-    s->mappa_ = s->h_map_ = s->h_file_ = NULL;
+    if (s->mappa_) { pt_smappa((PtMappa *)s->mappa_); free(s->mappa_); }
+    s->mappa_ = NULL;
 }
 
 int sae_codifica(const Sae *s, const float *h, int k, int *idx, float *val) {

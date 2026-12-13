@@ -1,4 +1,4 @@
-// Scaricare un file da Hugging Face con WinHTTP (niente librerie esterne).
+// Scaricare un file da Hugging Face: WinHTTP su Windows, libcurl su Linux.
 // Scrive in "destinazione.part" e rinomina alla fine; se il .part c'e' gia', riprende da dove era.
 #pragma once
 #include <stdint.h>
