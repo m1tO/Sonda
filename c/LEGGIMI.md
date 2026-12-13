@@ -1,4 +1,4 @@
-# Sonda 1.6 per Windows
+# Sonda 1.7 per Windows
 
 Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
 Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal
@@ -6,15 +6,23 @@ file `.pt`, senza Python.
 
 ## Avvio
 
-Sonda si apre senza caricare modelli. Scegli il modello dalla tendina in alto a sinistra.
-Se è già sul PC, il caricamento parte subito. Altrimenti premi **Scarica il modello**.
-Se scegli l'ultimo modello usato, ritrovi lo strato salvato. Cambiando modello viene
-selezionato lo strato di partenza del nuovo modello (14, 18 o 24).
+Al primo avvio scegli il modello dal menu in alto a sinistra. Se è già sul PC, il caricamento
+parte subito. Altrimenti premi **Scarica il modello**.
+Dal secondo avvio ritrovi il modello e lo strato scelti, senza occupare memoria per il modello.
+Premi **Carica modello** per usarlo oppure scegli un altro modello dal menu.
+Cambiando modello viene selezionato il suo strato di partenza (14, 18 o 24).
+
+Puoi cambiare modello anche durante un lavoro. **Cambio in coda** indica che Sonda
+passerà all'ultima scelta appena finisce l'operazione in corso. Il testo inserito resta
+nella finestra. **Ferma** compare solo per interrompere un'operazione che lo consente,
+come la generazione o la costruzione dell'indice. **Annulla** riguarda i download.
+
 Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare il modello indicato.
 
 ## Cosa si accende
 
-Premi **Analizza**. La lista mostra le 50 feature più forti della frase e il numero
+Scrivi il testo nel campo inizialmente vuoto e premi **Analizza**.
+La lista mostra le 50 feature più forti della frase e il numero
 totale di feature attive. Ogni feature compare una volta, con la sua intensità massima.
 Il primo token è escluso dal riepilogo delle frasi con più token.
 

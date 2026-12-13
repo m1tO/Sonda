@@ -1,12 +1,12 @@
 # Sonda
 
-**Sonda 1.6** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 elaborano un testo. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
+**Sonda 1.7** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 elaborano un testo. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
 
 ## Una prima prova
 
 1. [Compila Sonda](c/LEGGIMI.md#compilare) e avvia `c\dist\Sonda.exe`.
 2. Scegli Qwen3-1.7B-Base. Se manca, premi **Scarica il modello**. Seleziona lo strato 14 e scarica il relativo SAE se necessario.
-3. In **Cosa si accende**, premi **Analizza** sulla frase del tonno. Il riepilogo mostra le prime 50 feature per intensità. **Mostra tutte** espande l'elenco.
+3. In **Cosa si accende**, scrivi «Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.» e premi **Analizza**. Il riepilogo mostra le prime 50 feature per intensità. **Mostra tutte** espande l'elenco.
 4. Clicca su `so` di `rosso` per vedere le attivazioni di quel pezzo di parola. Cerca la feature 29746 e prova a sostituire «tonno rosso» con «peperone rosso» o «peperone verde».
 
 Gli esempi aiutano a formulare ipotesi sul significato delle feature. I numeri delle feature valgono per la combinazione di modello, strato e SAE scelta.

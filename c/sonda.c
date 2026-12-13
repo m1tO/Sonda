@@ -121,7 +121,8 @@ static struct {
     char dir_corpus[MAX_PATH], corpus[768]; // nome senza .txt, vuoto per gli esempi
 
     int modello, strato;       // ultima coppia salvata, finché non si sceglie un modello
-    int modello_scelto;        // all'avvio normale la tendina è vuota
+    int modello_scelto;        // la selezione può precedere il caricamento
+    int modello_in_coda;       // solo nella finestra, -1 se non c'è un cambio in attesa
     int modello_caricato;      // -1 = nessuno
     // Solo il thread della finestra scrive e disegna questi valori.
     Dispositivo disp_modello, disp_sae;
@@ -297,8 +298,12 @@ static void configura(void) {
     snprintf(G.dir_corpus, MAX_PATH, "%s\\corpus", G.dir_dati);
     crea_cartella(G.dir_corpus);
     char b[32];
-    ini_leggi(L"modello", "0", b, sizeof b); G.modello = atoi(b);
-    if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0;
+    ini_leggi(L"modello", "", b, sizeof b);
+    char *fine;
+    long salvato = strtol(b, &fine, 10);
+    G.modello_scelto = *b && !*fine && salvato >= 0 && salvato < N_CAT;
+    G.modello = G.modello_scelto ? (int)salvato : 0;
+    G.modello_in_coda = -1;
     ini_leggi(L"strato", "-1", b, sizeof b); G.strato = atoi(b);
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
     etichette_carica(&G.et, G.file_etichette);
@@ -306,6 +311,7 @@ static void configura(void) {
 
 // ================================================================== lavori (thread)
 typedef void (*Lavoro)(void *);
+static Lavoro lavoro_attivo;  // usato solo dal thread della finestra
 typedef struct { Lavoro f; void *arg; } Avvio;
 
 static unsigned __stdcall esegui(void *p) {
@@ -327,6 +333,7 @@ static int avvia(Lavoro f, void *arg) {
         stato(L"Non riesco ad avviare il lavoro."); return 0;
     }
     CloseHandle(h);
+    lavoro_attivo = f;
     if (f == lav_carica) {
         G.disp_modello = IN_CARICA;
         G.disp_sae = IN_ATTESA;
@@ -492,6 +499,7 @@ static void lav_confronta(void *p) {
     if (!prepara_sae(a->strato)) goto fine;
     stato_da_thread(L"Confronto %d frasi contro %d allo strato %d…", a->na, a->nb, a->strato);
     float *ma = medie_sae(a->a, a->na, a->strato), *mb = medie_sae(a->b, a->nb, a->strato);
+    if (G.ferma_lavoro) { free(ma); free(mb); stato_da_thread(L"Confronto interrotto."); goto fine; }
     int F = G.sae.d_sae;
     Confronto *c = calloc(1, sizeof *c);
     c->strato = a->strato;
@@ -1383,21 +1391,34 @@ static void riempi_modelli(void) {
         else swprintf(b, 160, L"%hs · manca il file", CAT[i].nome);
         SendMessageW(G.cb_modello, CB_ADDSTRING, 0, (LPARAM)b);
     }
-    SendMessageW(G.cb_modello, CB_SETCURSEL, G.modello_scelto ? G.modello : -1, 0);
+    int selezione = G.modello_in_coda >= 0 ? G.modello_in_coda : G.modello_scelto ? G.modello : -1;
+    SendMessageW(G.cb_modello, CB_SETCURSEL, selezione, 0);
 }
 
 static void disponi(void);
 static void aggiorna_tasti(void) {
     int occ = G.occupato != 0, dl = G.scaricando != 0;
+    int in_coda = G.modello_in_coda >= 0;
+    char percorso[MAX_PATH];
+    int locale = G.modello_scelto && percorso_modello(G.modello, percorso, sizeof percorso);
     int pronto = G.modello_scelto && !occ && G.m && G.modello == G.modello_caricato;
-    EnableWindow(G.analizza, pronto); EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
-    EnableWindow(G.indice_bt, pronto); EnableWindow(G.ferma, occ); EnableWindow(G.cb_modello, !occ);
+    EnableWindow(G.analizza, pronto);
+    EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
+    EnableWindow(G.indice_bt, pronto);
+    int fermabile = occ && (lavoro_attivo == lav_confronta || lavoro_attivo == lav_genera ||
+                            lavoro_attivo == lav_indice || lavoro_attivo == lav_web || lavoro_attivo == lav_importa);
+    ShowWindow(G.ferma, fermabile ? SW_SHOW : SW_HIDE);
+    EnableWindow(G.ferma, fermabile && !G.ferma_lavoro);
     EnableWindow(G.cb_corpus, !occ && !dl);
     EnableWindow(G.suggerisci, pronto); EnableWindow(G.mostra, pronto);
     EnableWindow(G.cb_strato, G.modello_scelto && !occ); EnableWindow(G.tutte, pronto);
     EnableWindow(G.salva, pronto); EnableWindow(G.etichetta, pronto);
-    EnableWindow(G.bt_tutti, G.modello_scelto && !dl); EnableWindow(G.bt_annulla, dl);
-    { char p[MAX_PATH]; EnableWindow(G.bt_modello, G.modello_scelto && !occ && !dl && CAT[G.modello].dl_url && !percorso_modello(G.modello, p, sizeof p)); }
+    EnableWindow(G.bt_tutti, G.modello_scelto && !dl && !in_coda); EnableWindow(G.bt_annulla, dl);
+    SetWindowTextW(G.bt_modello, in_coda ? L"Cambio in coda" :
+                   lavoro_attivo == lav_carica ? L"Caricamento…" :
+                   G.disp_modello >= SU_CPU ? L"Caricato" :
+                   locale || !G.modello_scelto ? L"Carica modello" : L"Scarica il modello");
+    EnableWindow(G.bt_modello, G.modello_scelto && !occ && !pronto && !dl && (locale || CAT[G.modello].dl_url));
     ShowWindow(G.barra, dl ? SW_SHOW : SW_HIDE);
     disponi();
 }
@@ -1454,7 +1475,7 @@ static void crea_controlli(void) {
     G.stato = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_STATO, -1);
 
     // 1. cosa si accende
-    G.testo = crea(L"EDIT", L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.",
+    G.testo = crea(L"EDIT", L"",
                    ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TESTO, 0);
     lbl_quante = etichetta_statica(L"Max feature", 0);
     G.quante = crea(L"EDIT", L"50", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE, 0);
@@ -1625,6 +1646,12 @@ static void mostra_pagina(int p) {
 
 // ------------------------------------------------------------------ azioni
 static void azione_analizza(void) {
+    if (!GetWindowTextLengthW(G.testo)) {
+        stato(L"Scrivi una frase da analizzare.");
+        SetFocus(G.testo);
+        if (G.prova) SetTimer(G.win, 1, 600, NULL);
+        return;
+    }
     ArgAnalisi *a = malloc(sizeof *a);
     a->testo = testo_u8(G.testo); a->strato = G.strato;
     if (!avvia(lav_analizza, a)) { free(a->testo); free(a); }
@@ -1796,18 +1823,63 @@ static void scegli_corpus(void) {
     }
 }
 
+static void libera_analisi(void) {
+    if (!G.an) return;
+    for (int i = 0; i < G.an->n; i++) free(G.an->pezzi[i]);
+    free(G.an->pezzi); free(G.an->idx); free(G.an->val); free(G.an);
+    G.an = NULL;
+    G.tok_sel = G.tok_sopra = -1;
+    n_scatole = 0;
+}
+
+static void azzera_risultati(void) {
+    libera_analisi();
+    free(G.righe1); G.righe1 = NULL; G.n_righe1 = 0; G.frase_intera = 0;
+    esempi_libera(&G.es1); G.es1.titolo[0] = 0;
+    InvalidateRect(G.calore, NULL, FALSE);
+    InvalidateRect(G.esempi1, NULL, FALSE);
+    ListView_DeleteAllItems(G.lista1);
+    ListView_DeleteAllItems(G.lista2);
+    SetWindowTextW(G.titolo1, L"Feature più forti nella frase");
+    SetWindowTextW(G.estendi, L"Mostra tutte");
+    EnableWindow(G.estendi, FALSE);
+    EnableWindow(G.quante, TRUE);
+    SetWindowTextW(G.info3, L""); SetWindowTextW(G.orig, L""); SetWindowTextW(G.mod, L"");
+    SetWindowTextW(G.etichetta, L"");
+    indice_libera(G.ix); G.ix = NULL;
+    aggiorna_esplora();
+}
+
 static void cambia_modello(int mod) {
-    if (mod < 0 || mod >= N_CAT || G.occupato) return;
+    if (mod < 0 || mod >= N_CAT) return;
+    // Il lavoro corrente continua a usare il proprio modello e strato fino a WM_STATO.
+    if (G.occupato) {
+        int coda = G.modello_scelto && mod == G.modello ? -1 : mod;
+        if (coda == G.modello_in_coda) return;
+        G.modello_in_coda = coda;
+        if (coda < 0) stato(L"Cambio annullato. Continua il lavoro in corso.");
+        else stato(L"Al termine del lavoro passerò a %hs.", CAT[mod].nome);
+        aggiorna_tasti();
+        return;
+    }
     if (G.modello_scelto && mod == G.modello && G.modello_caricato == mod) return;
-    if (mod != G.modello) G.strato = CAT[mod].strato_base;
+    int diverso = mod != G.modello;
+    if (diverso) { G.strato = CAT[mod].strato_base; strato_in_coda = -1; }
     G.modello_scelto = 1;
     G.modello = mod;
-    SetWindowTextW(G.etichetta, L"");
-    aggiorna_esplora();
+    if (diverso) azzera_risultati();
     riempi_strati();
     wchar_t b[16]; swprintf(b, 16, L"%d", mod); ini_scrivi(L"modello", b);
     swprintf(b, 16, L"%d", G.strato); ini_scrivi(L"strato", b);
-    avvia(lav_carica, (void *)(intptr_t)mod);
+    char p[MAX_PATH];
+    if (!percorso_modello(mod, p, sizeof p)) {
+        stato(L"%hs non è sul PC. Premi «Scarica il modello».", CAT[mod].nome);
+    } else if (G.m && G.modello_caricato == mod) {
+        stato(L"%hs pronto.", CAT[mod].nome);
+    } else if (avvia(lav_carica, (void *)(intptr_t)mod)) return;
+    sincronizza_dispositivi();
+    aggiorna_etichette_tutte();
+    aggiorna_tasti();
 }
 
 // ------------------------------------------------------------------ prova automatica
@@ -1938,7 +2010,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         switch (id) {
-        case ID_SCARICA_MODELLO: avvia_download_modello(); return 0;
+        case ID_SCARICA_MODELLO: {
+            char p[MAX_PATH];
+            if (percorso_modello(G.modello, p, sizeof p)) cambia_modello(G.modello);
+            else avvia_download_modello();
+            return 0;
+        }
         case ID_SCARICA_TUTTI: {
             const Voce *v = &CAT[G.modello];
             int mancano = 0; for (int s = 0; s < v->strati; s++) { char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok); mancano += !ok; }
@@ -1949,7 +2026,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case ID_ANNULLA: G.ferma_download = 1; return 0;
-        case ID_FERMA: G.ferma_lavoro = 1; return 0;
+        case ID_FERMA:
+            G.ferma_lavoro = 1;
+            EnableWindow(G.ferma, FALSE);
+            stato(L"Interruzione in corso…");
+            return 0;
         case ID_ANALIZZA: azione_analizza(); return 0;
         case ID_CONFRONTA: azione_confronta(); return 0;
         case ID_GENERA: azione_genera(); return 0;
@@ -1983,7 +2064,16 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_STATO:
         if (wp == 1) {
+            lavoro_attivo = NULL;
             InterlockedExchange(&G.occupato, 0);
+            if (G.modello_in_coda >= 0) {
+                int prossimo = G.modello_in_coda;
+                G.modello_in_coda = -1;
+                if (!G.modello_scelto || prossimo != G.modello || G.modello_caricato != prossimo) {
+                    cambia_modello(prossimo);
+                    return 0;
+                }
+            }
             sincronizza_dispositivi();
             aggiorna_tasti();
             if (G.prova_in_coda) { G.prova_in_coda = 0; prova_avvia(); }
@@ -2006,7 +2096,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_FINE_ANALISI: {
         Analisi *an = (Analisi *)lp;
-        if (G.an) { for (int i = 0; i < G.an->n; i++) free(G.an->pezzi[i]); free(G.an->pezzi); free(G.an->idx); free(G.an->val); free(G.an); }
+        libera_analisi();
         G.an = an; G.tok_sel = -1; G.feat_sel = -1;
         riepilogo_frase(an);
         riempi_lista1(1);
@@ -2070,7 +2160,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 3) {                                 // modello pronto: se e' quello scelto, si carica
             riempi_modelli();
             if (G.prova == 5) { G.prova = 1; }         // prova: poi analizza col modello appena scaricato
-            if ((int)lp == G.modello) avvia(lav_carica, (void *)(intptr_t)G.modello);
+            if ((int)lp == G.modello && G.modello_in_coda < 0) {
+                if (G.occupato) G.modello_in_coda = G.modello;
+                else avvia(lav_carica, (void *)(intptr_t)G.modello);
+            }
             return 0;
         }
         riempi_strati(); aggiorna_tasti();
@@ -2095,11 +2188,12 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&ic);
     configura();
+    int carica_subito = 0;
     int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
         else if (!wcscmp(argv[i], L"--foto")) wcsncpy(G.foto, argv[++i], MAX_PATH - 1);
-        else if (!wcscmp(argv[i], L"--modello")) { G.modello_scelto = 1; G.modello = _wtoi(argv[++i]); if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0; }
+        else if (!wcscmp(argv[i], L"--modello")) { carica_subito = 1; G.modello = _wtoi(argv[++i]); if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0; }
         else if (!wcscmp(argv[i], L"--strato")) G.strato = _wtoi(argv[++i]);
         else if (!wcscmp(argv[i], L"--corpus")) {
             const wchar_t *nome = argv[++i];
@@ -2114,7 +2208,8 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     }
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
 
-    if (G.prova) G.modello_scelto = 1;
+    if (G.prova) carica_subito = 1;
+    if (carica_subito) G.modello_scelto = 1;
     WNDCLASSEXW wc = {sizeof wc};
     wc.lpfnWndProc = proc; wc.hInstance = ist; wc.lpszClassName = L"Sonda";
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
@@ -2140,6 +2235,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     disponi();
     SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
+    else if (G.prova) SetWindowTextW(G.testo, L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.");
     if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
     ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : mostra);
     UpdateWindow(h);
@@ -2147,6 +2243,12 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     if (!G.modello_scelto) {
         stato(L"Scegli un modello dal menu in alto per iniziare.");
         SetFocus(G.cb_modello);
+    }
+    else if (!carica_subito) {
+        stato(percorso_modello(G.modello, p, sizeof p)
+              ? L"Premi «Carica modello» per usare l'ultima scelta oppure scegli un altro modello."
+              : L"Premi «Scarica il modello» oppure scegli un altro modello.");
+        SetFocus(G.bt_modello);
     }
     else if (percorso_modello(G.modello, p, sizeof p)) avvia(lav_carica, (void *)(intptr_t)G.modello);
     else if (G.prova == 5) prova_avvia();

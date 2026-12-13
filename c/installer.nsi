@@ -1,7 +1,7 @@
 ; Installer di Sonda: per l'utente corrente, senza permessi di amministratore.
 Unicode true
 !define NOME "Sonda"
-!define VERSIONE "1.6"
+!define VERSIONE "1.7"
 Name "${NOME}"
 OutFile "Sonda-installa.exe"
 InstallDir "$LOCALAPPDATA\Programs\Sonda"
