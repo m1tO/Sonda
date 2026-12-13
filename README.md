@@ -28,7 +28,8 @@ and press *Analyze*. Click a token to see everything that fires on it. Then in *
 with the prompt «Today at the fish market I saw». Feature numbers only mean something for one model, layer
 and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 15.
 
-A Linux version is in progress: the engine already builds and runs on Linux (`c/compila_linux.sh`).
+A Linux version is in progress: a terminal app in the style of btop (`c/sonda_tui.c`, built by
+`c/compila_linux.sh`). For now it has the *What lights up* tab, with mouse and keyboard.
 MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and data it downloads.
 
 ## Italiano
@@ -77,6 +78,7 @@ Sonda è distribuita con licenza [MIT](LICENSE).
 Quello che Sonda usa o scarica ha le sue licenze:
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): MIT, inclusa nell'installer.
+- [termbox2](https://github.com/termbox/termbox2) (versione da terminale): MIT.
 - `puff.c` di Mark Adler (decompressione gzip, dalla distribuzione di [zlib](https://github.com/madler/zlib)): licenza zlib.
 - Modelli [Qwen3 e Qwen3.5](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher); quello del modello che propone i nomi (Qwen3-4B-Instruct-2507, Apache 2.0) da [unsloth](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF).
 - Testo dal web: Wikipedia (CC BY-SA 4.0), FineWeb e FineWeb-2 (ODC-By 1.0), codeparrot (licenze dei singoli file). L'elenco esatto viene salvato accanto al corpus scaricato.

@@ -9,7 +9,7 @@
 #     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=OFF \
 #     -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
 #   cmake --build llama.cpp/build-linux -j
-# Pacchetti (Debian/Ubuntu): build-essential cmake pkg-config libcurl4-openssl-dev libgtk-4-dev
+# Pacchetti (Debian/Ubuntu): build-essential cmake pkg-config libcurl4-openssl-dev
 #
 # Variabili: LLAMA_SRC (sorgenti, default llama.cpp), LLAMA_BUILD (default $LLAMA_SRC/build-linux),
 #            OUT (default dist-linux).
@@ -36,10 +36,8 @@ for p in prova_strato prova_sae prova_steering prova_cuda; do
     gcc $FL -fopenmp $INC $p.c $MOTORE -o "$OUT/$p" $LIBS
 done
 
-# la finestra (GTK 4), quando c'e'
-if [ -f sonda_gtk.c ]; then
-    gcc $FL -fopenmp $INC $(pkg-config --cflags gtk4) sonda_gtk.c $MOTORE -o "$OUT/sonda" $LIBS $(pkg-config --libs gtk4)
-fi
+# Sonda da terminale (in stile btop): nessuna libreria in piu', termbox2.h e' incluso
+gcc $FL -fopenmp $INC sonda_tui.c $MOTORE -o "$OUT/sonda" $LIBS -lpthread
 
 cp -P "$B"/bin/*.so* "$OUT"/
 cp ../corpus.txt "$OUT"/

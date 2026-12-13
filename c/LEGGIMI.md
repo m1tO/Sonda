@@ -243,6 +243,23 @@ a rispondere. I loro SAE pesano 537 MB a strato per il 2B, 2,15 GB per il 9B, 3,
 
 Se nella cartella c'è una versione convertita da noi (f32/bf16) la app usa quella.
 
+## Versione da terminale (Linux, in corso)
+
+`sonda_tui.c` è Sonda dentro un terminale, in stile btop: riquadri con gli angoli arrotondati,
+barre a quadratini, la mappa rosa dei token, la tabella delle feature con i nomi [NP] e un grafico
+a colonne della feature scelta su tutti i token. Usa [termbox2](https://github.com/termbox/termbox2)
+(un solo file, già incluso) e funziona in ogni terminale con i colori a 24 bit, anche via SSH.
+Per ora c'è la scheda «Cosa si accende».
+
+```sh
+./dist-linux/sonda                      # dati in ~/.local/share/sonda (modelli/, sae/, nomi/)
+./dist-linux/sonda --modello 4 --analizza
+```
+
+Tasti: Tab passa tra frase, token e tabella; ←→ scelgono il token, ↑↓ la feature; Invio analizza;
+`m` sceglie il modello, `[` `]` cambiano strato, `d` scarica lo SAE che manca, `f` prende la feature
+più forte del token scelto, `q` esce. Anche il mouse: clic su un token o su una riga.
+
 ## Prova senza aprire finestre
 
 `Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S] [--testo "..."] [--feature F] [--modelli cartella] [--corpus nome]`
