@@ -297,12 +297,47 @@ static int utf8_completo(const char *s, int n) {
     return (n - (i - 1) >= need) ? n : i - 1;
 }
 
+static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *vettore,
+                      int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                      MotorePezzo su_pezzo, void *ud, volatile int *stop);
+
 int motore_genera(Motore *m, const char *prompt, int strato, const float *vettore,
                   int max_nuovi, float temperatura, uint32_t seme, float penalita,
                   MotorePezzo su_pezzo, void *ud, volatile int *stop) {
     int32_t *tok = malloc(sizeof(int32_t) * N_CTX);
     int n = motore_tokenizza(m, prompt, tok, N_CTX - max_nuovi - 1);
     if (n <= 0) { free(tok); return -1; }
+    return genera_tok(m, tok, n, strato, vettore, max_nuovi, temperatura, seme, penalita, su_pezzo, ud, stop);
+}
+
+// Per i modelli "istruiti": la domanda passa dal modello di conversazione del GGUF
+// (i segni speciali <|im_start|> ecc. vanno letti come tali). Risposta in out, troncata a n_out.
+typedef struct { char *out; int n_out, k; } Raccolta;
+static void raccogli(const char *t, void *ud) {
+    Raccolta *r = ud; int l = (int)strlen(t);
+    if (r->k + l >= r->n_out) l = r->n_out - 1 - r->k;
+    if (l > 0) { memcpy(r->out + r->k, t, l); r->k += l; r->out[r->k] = 0; }
+}
+int motore_chat(Motore *m, const char *domanda, int max_nuovi, char *out, int n_out, volatile int *stop) {
+    const char *modello = llama_model_chat_template(m->model, NULL);
+    if (!modello) return -1;
+    struct llama_chat_message msg = {"user", domanda};
+    int cap = (int)strlen(domanda) * 2 + 512;
+    char *testo = malloc(cap);
+    int l = llama_chat_apply_template(modello, &msg, 1, true, testo, cap);
+    if (l > cap) { testo = realloc(testo, l + 1); cap = l + 1; l = llama_chat_apply_template(modello, &msg, 1, true, testo, cap); }
+    if (l <= 0) { free(testo); return -1; }
+    int32_t *tok = malloc(sizeof(int32_t) * N_CTX);
+    int n = llama_tokenize(m->vocab, testo, l, tok, N_CTX - max_nuovi - 1, true, true);
+    free(testo);
+    if (n <= 0) { free(tok); return -1; }
+    Raccolta r = {out, n_out, 0}; out[0] = 0;
+    return genera_tok(m, tok, n, 0, NULL, max_nuovi, 0, 0, 1.0f, raccogli, &r, stop);
+}
+
+static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *vettore,
+                      int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                      MotorePezzo su_pezzo, void *ud, volatile int *stop) {
     pulisci(m->gen);
     float *cv = NULL;
     if (vettore && strato >= 1 && strato < m->n_strati) {

@@ -83,6 +83,31 @@ risultati per picco di attivazione. Clicca su una riga oppure inserisci un numer
 **Mostra esempi**. Puoi usare lo stesso numero per confrontare corpus diversi.
 Le etichette sono condivise tra corpus dello stesso modello e strato.
 
+## Nomi proposti dal modello
+
+**Proponi un nome** dà i 12 esempi più forti della feature a un piccolo modello che sa scrivere,
+Qwen3-4B-Instruct-2507 (Q4_K_M, 2,5 GB da `unsloth/Qwen3-4B-Instruct-2507-GGUF`, Apache 2.0).
+Alla prima volta Sonda chiede se scaricarlo e ne controlla l'impronta SHA-256. Il modello ragiona
+in due o tre frasi e scrive un nome nella casella dell'etichetta: lo salvi tu, dopo averlo letto,
+con **Salva etichetta**. Su CPU ci mette 10-20 secondi. Il nome è nella lingua dell'interfaccia.
+
+I nomi valgono per un modello e uno strato: la feature 1790 dello strato 14 del 1.7B non ha nulla
+a che vedere con la 1790 dello strato 15 o dell'8B. Le feature sono quasi un milione per il 1.7B,
+2,4 milioni per l'8B e 1,6 milioni per il 30B, quindi Sonda le nomina quando servono, una alla volta.
+
+Prova cieca (13/12/2026): 20 feature del 1.7B, strato 14, scelte a caso dal testo web. Per ogni
+nome un giudice (Qwen3-30B-A3B-Instruct) vede 12 frammenti mescolati, 6 dove la feature si accende
+e 6 dove è spenta (verificato col modello), e deve trovare i 6 giusti. A caso si fa il 50%.
+
+| Nomi scritti da | Frammenti indovinati |
+|---|---|
+| Claude (riferimento) | 82% |
+| Qwen3-30B-A3B-Instruct | 75% |
+| Qwen3-4B-Instruct (quello di Sonda) | 72% |
+| nomi scambiati tra feature | 48% |
+
+Nella prova il modello vedeva 6 esempi; nella app ne vede 12.
+
 Sonda salva una copia dei testi importati e l'indice contiene i testi da cui ricava gli esempi.
 La disinstallazione conserva entrambi. Per eliminare i dati di un corpus, a programma chiuso
 rimuovi il suo file nella cartella `corpus` e i relativi `<modello>_<corpus>_L<strato>.idx`

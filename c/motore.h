@@ -33,6 +33,10 @@ int motore_genera(Motore *m, const char *prompt, int strato, const float *vettor
                   int max_nuovi, float temperatura, uint32_t seme, float penalita,
                   MotorePezzo su_pezzo, void *ud, volatile int *stop);
 
+// Domanda a un modello "istruito" (col suo formato di conversazione), risposta senza caso
+// (temperatura 0) in out. Restituisce i token prodotti, -1 se il modello non ha un formato.
+int motore_chat(Motore *m, const char *domanda, int max_nuovi, char *out, int n_out, volatile int *stop);
+
 // Configurazione effettiva del modello e dispositivo da riusare per lo SAE.
 struct ggml_backend_device;
 const char *motore_calcolo(const Motore *m);

@@ -7,7 +7,8 @@
 **Sonda** is a Windows x64 app for looking inside Qwen3 language models. Type a sentence and see which
 features of a sparse autoencoder (SAE) light up on each token; compare two groups of sentences; steer the
 model by adding a feature's direction while it writes; browse the strongest examples of any feature on a
-built-in corpus, a sample of web text, or your own text files. It is written in C on top of llama.cpp and
+built-in corpus, a sample of web text, or your own text files. A small local model (Qwen3-4B-Instruct) can suggest a
+name for a feature from its examples. It is written in C on top of llama.cpp and
 uses the [Qwen-Scope](https://huggingface.co/Qwen) SAEs. Everything runs locally, on the CPU or on a
 compatible NVIDIA GPU. The interface is in English or Italian (it follows the Windows language; the button
 at the top right switches it).
@@ -55,6 +56,7 @@ Gli esempi aiutano a formulare ipotesi sul significato delle feature. I numeri d
 - **Confronta** mostra quali feature distinguono due gruppi di frasi.
 - **Steering** affianca il testo generato dal modello originale a quello generato modificando le attivazioni.
 - **Esplora feature** cerca esempi nelle 544 frasi incluse, in un campione dal web o nei file di testo importati sul PC.
+  **Proponi un nome** fa leggere gli esempi a un piccolo modello locale (Qwen3-4B-Instruct, 2,5 GB) che propone un nome per la feature: lo controlli e lo salvi tu.
 
 ## Compilarla
 
@@ -73,6 +75,6 @@ Sonda è distribuita con licenza [MIT](LICENSE).
 Quello che Sonda usa o scarica ha le sue licenze:
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): MIT, inclusa nell'installer.
-- Modelli [Qwen3](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher).
+- Modelli [Qwen3](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher); quello del modello che propone i nomi (Qwen3-4B-Instruct-2507, Apache 2.0) da [unsloth](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF).
 - Testo dal web: Wikipedia (CC BY-SA 4.0), FineWeb e FineWeb-2 (ODC-By 1.0), codeparrot (licenze dei singoli file). L'elenco esatto viene salvato accanto al corpus scaricato.
 - Le librerie NVIDIA CUDA incluse nell'installer seguono la licenza di NVIDIA.

@@ -73,7 +73,7 @@ static const Voce CAT[] = {
 // ------------------------------------------------------------------ messaggi
 enum {
     WM_FINE_CARICA = WM_APP + 1, WM_FINE_ANALISI, WM_PEZZO, WM_FINE_GENERA, WM_STATO,
-    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO,
+    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO, WM_NOME,
 };
 
 enum {
@@ -83,7 +83,7 @@ enum {
     ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
     ID_ORIG, ID_MOD, ID_INFO3,
     ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
-    ID_CORPUS, ID_LINGUA,
+    ID_CORPUS, ID_LINGUA, ID_NOMINA,
 };
 
 // ------------------------------------------------------------------ stato
@@ -110,7 +110,8 @@ static struct {
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
     HWND prompt, modo_f, modo_ab, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
-    HWND cb_corpus, bt_lingua;
+    HWND cb_corpus, bt_lingua, nomina;
+    Motore *nominatore;      // il piccolo modello "istruito" che propone i nomi delle feature
     int lingua_forzata;
     Ctl ctl[96]; int n_ctl;
     HFONT font, font_b, font_mono, font_mono_b, font_titolo;
@@ -712,6 +713,95 @@ static void codifica_lotto(Indice *ix, Lotto *l, int k) {
         indice_aggiungi(ix, l->frase[i], l->pos[i], k, l->idx + i*k, l->val + i*k);
     ix->n_token += l->n;
     l->n = 0;
+}
+
+// ================================================================== nomi alle feature
+// Un modello piccolo che sa conversare (Qwen3-4B-Instruct) guarda i 12 esempi piu' forti della
+// feature e propone un nome. Provato alla cieca su 20 feature del 1.7B, strato 14, testo dal web:
+// un giudice riconosce dal nome dove la feature si accende nel 72% dei casi (a caso: 50%).
+#define NOMI_FILE "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+#define NOMI_URL  "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/" NOMI_FILE
+#define NOMI_BYTE 2497281120ull
+#define NOMI_SHA  "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+static void percorso_nominatore(char *out, int n) { snprintf(out, n, "%s\\%s", G.dir_modelli, NOMI_FILE); }
+static int prog_nominatore(uint64_t fatto, uint64_t tot, void *ud) {
+    (void)ud; stato_da_thread(TR(L"Scarico il modello che propone i nomi: %.2f di %.2f GB", L"Downloading the model that suggests names: %.2f of %.2f GB"), fatto / 1e9, tot / 1e9);
+    return G.ferma_lavoro;
+}
+static int prog_impronta_nomi(uint64_t fatto, uint64_t tot, void *ud) {
+    (void)ud; stato_da_thread(TR(L"Controllo che il file sia integro (impronta SHA-256): %.0f%%", L"Checking the file is intact (SHA-256 hash): %.0f%%"), tot ? 100.0 * fatto / tot : 0.0);
+    return G.ferma_lavoro;
+}
+static void lav_nome(void *arg) {
+    int f = (int)(intptr_t)arg;
+    char p[MAX_PATH], err[512];
+    percorso_nominatore(p, sizeof p);
+    if (!G.nominatore && !esiste(p)) {
+        int r = scarica_file(NOMI_URL, p, prog_nominatore, NULL, err, sizeof err);
+        if (r == 1) { stato_da_thread(TR(L"Download interrotto. Riprendendo, si riparte da dove era.", L"Download stopped. Restarting it resumes where it left off.")); return; }
+        if (r < 0) { wchar_t *w = W(err); errore_da_thread(TR(L"Download del modello non riuscito: %ls", L"Model download failed: %ls"), w); free(w); return; }
+        char h[65];
+        if (impronta_sha256(p, h, prog_impronta_nomi, NULL) || strcmp(h, NOMI_SHA)) {
+            if (!G.ferma_lavoro) { pt_cancella(p); errore_da_thread(TR(L"Il file scaricato non è identico a quello pubblicato (impronta diversa): l'ho cancellato. Riprova.", L"The downloaded file is not identical to the published one (different hash): I deleted it. Try again.")); }
+            return;
+        }
+    }
+    if (!G.nominatore) {
+        stato_da_thread(TR(L"Carico il modello che propone i nomi (Qwen3-4B-Instruct)…", L"Loading the model that suggests names (Qwen3-4B-Instruct)…"));
+        G.nominatore = motore_apri(p, err, sizeof err);
+        if (!G.nominatore) { wchar_t *w = W(err); errore_da_thread(L"%ls", w); free(w); return; }
+    }
+    // gli esempi: la parola accesa e il contesto, con la parola tra ⟦ ⟧
+    size_t cap = 16384, k = 0; char *es = malloc(cap); es[0] = 0;
+    int n_es = 0;
+    EnterCriticalSection(&G.cs_m);
+    if (G.m && G.ix && f >= 0 && f < G.ix->d_sae) {
+        Occorrenza *o = G.ix->occ + (size_t)f * INDICE_TOP;
+        for (int i = 0; i < INDICE_TOP && o[i].v > 0; i++) {
+            int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, G.ix->frasi[o[i].frase], tok, MAX_TOK);
+            int q = o[i].pos; if (q >= nt) continue;
+            int lo = q - 16 < 1 ? 1 : q - 16, hi = q + 6 < nt ? q + 6 : nt;
+            char parola[256]; int l = motore_pezzo(G.m, tok[q], parola, sizeof parola - 1); parola[l > 0 ? l : 0] = 0;
+            k += snprintf(es + k, cap - k, TR("%d. parola accesa: «%s» (intensità %.0f)\n   contesto: ", "%d. active word: «%s» (strength %.0f)\n   context: "), ++n_es, parola, o[i].v);
+            for (int j = lo; j < hi && k < cap - 600; j++) {
+                char b[256]; int lb = motore_pezzo(G.m, tok[j], b, sizeof b - 1); b[lb > 0 ? lb : 0] = 0;
+                for (char *c = b; *c; c++) if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
+                k += snprintf(es + k, cap - k, j == q ? "⟦%s⟧" : "%s", b);
+            }
+            k += snprintf(es + k, cap - k, "\n");
+        }
+    }
+    LeaveCriticalSection(&G.cs_m);
+    if (!n_es) { free(es); errore_da_thread(TR(L"Questa feature non ha esempi nel corpus: niente da cui dedurre un nome.", L"This feature has no examples in the corpus: nothing to infer a name from.")); return; }
+    const char *istr = TR(
+        "Studio l'interno di un modello linguistico. Una sua 'feature' (un concetto che il modello usa) "
+        "si accende sulle parole indicate qui sotto. Per ogni esempio c'è la parola (o il pezzo di parola) dove si accende "
+        "e il contesto, dove la stessa parola è tra ⟦ e ⟧ (questi segni NON fanno parte del testo). "
+        "Capisci cosa hanno in comune le parole accese, tenendo conto del contesto: un significato, un ruolo nella frase, "
+        "o un fatto di forma (punteggiatura, codice, pezzi di parola). Ragiona in due o tre frasi, poi scrivi "
+        "l'ultima riga così: NOME: <nome breve in italiano, da 3 a 10 parole>\n\n",
+        "I study the inside of a language model. One of its 'features' (a concept the model uses) "
+        "fires on the words shown below. For each example there is the word (or piece of word) where it fires "
+        "and its context, where the same word is between ⟦ and ⟧ (these marks are NOT part of the text). "
+        "Work out what the active words have in common, taking the context into account: a meaning, a role in the sentence, "
+        "or a matter of form (punctuation, code, pieces of words). Reason in two or three sentences, then write "
+        "the last line like this: NAME: <short name in English, 3 to 10 words>\n\n");
+    char *domanda = malloc(strlen(istr) + k + 1); strcpy(domanda, istr); strcat(domanda, es); free(es);
+    stato_da_thread(TR(L"Il modello sta leggendo i %d esempi della feature %d…", L"The model is reading the %d examples of feature %d…"), n_es, f);
+    char risposta[4096];
+    int r = motore_chat(G.nominatore, domanda, 400, risposta, sizeof risposta, &G.ferma_lavoro);
+    free(domanda);
+    if (G.ferma_lavoro) { stato_da_thread(TR(L"Fermato.", L"Stopped.")); return; }
+    if (r < 0) { errore_da_thread(TR(L"Il modello che propone i nomi non ha risposto.", L"The model that suggests names did not answer.")); return; }
+    // l'ultima riga "NOME:" (o NAME:), altrimenti l'ultima riga non vuota
+    char *nome = NULL;
+    for (char *c = risposta; (c = strstr(c, TR("NOME:", "NAME:"))); c += 5) nome = c + 5;
+    if (!nome) { nome = risposta; for (char *c = risposta; *c; c++) if (*c == '\n' && c[1] && c[1] != '\n') nome = c + 1; }
+    while (*nome == ' ' || *nome == '*' || *nome == '"') nome++;
+    char *fine = strchr(nome, '\n'); if (fine) *fine = 0;
+    for (int l = (int)strlen(nome); l > 0 && strchr(" *\".", nome[l - 1]); l--) nome[l - 1] = 0;
+    char *pacco = malloc(strlen(nome) + 16); sprintf(pacco, "%d\t%s", f, nome);
+    PostMessageW(G.win, WM_NOME, 0, (LPARAM)pacco);
 }
 
 static void lav_indice(void *p) {
@@ -1417,13 +1507,13 @@ static void aggiorna_tasti(void) {
     EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
     EnableWindow(G.indice_bt, pronto);
     int fermabile = occ && (lavoro_attivo == lav_confronta || lavoro_attivo == lav_genera ||
-                            lavoro_attivo == lav_indice || lavoro_attivo == lav_web || lavoro_attivo == lav_importa);
+                            lavoro_attivo == lav_indice || lavoro_attivo == lav_nome || lavoro_attivo == lav_web || lavoro_attivo == lav_importa);
     ShowWindow(G.ferma, fermabile ? SW_SHOW : SW_HIDE);
     EnableWindow(G.ferma, fermabile && !G.ferma_lavoro);
     EnableWindow(G.cb_corpus, !occ && !dl);
     EnableWindow(G.suggerisci, pronto); EnableWindow(G.mostra, pronto);
     EnableWindow(G.cb_strato, G.modello_scelto && !occ); EnableWindow(G.tutte, pronto);
-    EnableWindow(G.salva, pronto); EnableWindow(G.etichetta, pronto);
+    EnableWindow(G.salva, pronto); EnableWindow(G.etichetta, pronto); EnableWindow(G.nomina, pronto);
     EnableWindow(G.bt_tutti, G.modello_scelto && !dl && !in_coda); EnableWindow(G.bt_annulla, dl);
     SetWindowTextW(G.bt_modello, in_coda ? TR(L"Cambio in coda", L"Switch queued") :
                    lavoro_attivo == lav_carica ? TR(L"Caricamento…", L"Loading…") :
@@ -1543,6 +1633,7 @@ static void crea_controlli(void) {
     lbl_et = etichetta_statica(TR(L"La tua etichetta per questa feature", L"Your label for this feature"), 3);
     G.etichetta = crea(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_ETICHETTA, 3);
     G.salva = crea(L"BUTTON", TR(L"Salva etichetta", L"Save label"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SALVA, 3);
+    G.nomina = crea(L"BUTTON", TR(L"Proponi un nome", L"Suggest a name"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_NOMINA, 3);
     lbl_sugg = etichetta_statica(TR(L"Feature selettive", L"Selective features"), 3);
     G.sugg = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_SUGG, 3);
     { const wchar_t *t[] = {L"feature", TR(L"token accesi", L"tokens lit"), TR(L"picco", L"peak"), TR(L"etichetta", L"label")}; int l[] = {70, 85, 60, 200}; lv_colonne(G.sugg, t, l, 4); }
@@ -1632,7 +1723,8 @@ static void disponi(void) {
     int y4 = T + rh + px(8), we = (int)(Wd * 0.58), xr = L + we + px(8), wr = Wd - we - px(8);
     metti(G.esempi4, L, y4, we, B - y4);
     metti(lbl_et, xr, y4, wr, px(20));
-    metti(G.etichetta, xr, y4 + px(22), wr - px(128), rh); metti(G.salva, R - px(120), y4 + px(22), px(120), rh);
+    metti(G.etichetta, xr, y4 + px(22), wr - px(256), rh); metti(G.nomina, R - px(248), y4 + px(22), px(120), rh);
+    metti(G.salva, R - px(120), y4 + px(22), px(120), rh);
     int ys = y4 + px(22) + rh + px(8), hs = (B - ys - px(44)) / 2;
     metti(lbl_sugg, xr, ys, wr, px(20)); metti(G.sugg, xr, ys + px(22), wr, hs);
     metti(lbl_tutte, xr, ys + px(22) + hs + px(6), wr, px(20)); metti(G.tutte, xr, ys + px(44) + hs + px(6), wr, B - (ys + px(44) + hs + px(6)));
@@ -1741,6 +1833,22 @@ static void azione_mostra(int f) {
     const char *e = etichetta_di(G.strato, f);
     wchar_t *we = W(e ? e : ""); SetWindowTextW(G.etichetta, we); free(we);
 }
+static void azione_nomina(void) {
+    int f = (int)numero(G.feat4, -1);
+    carica_indice_se_serve(G.strato);
+    if (!G.ix) { stato(TR(L"Costruisci l'indice per questo corpus e strato.", L"Build the index for this corpus and layer.")); return; }
+    if (f < 0 || f >= G.ix->d_sae) { stato(TR(L"La feature va da 0 a %d.", L"Features go from 0 to %d."), G.ix->d_sae - 1); return; }
+    char p[MAX_PATH]; percorso_nominatore(p, sizeof p);
+    if (!G.nominatore && !esiste(p) && !G.prova) {
+        wchar_t q[600];
+        swprintf(q, 600, TR(L"Per proporre i nomi serve un piccolo modello che sa scrivere: Qwen3-4B-Instruct (%.1f GB, da Hugging Face). Si scarica una volta sola.\n\nScaricarlo?",
+                            L"Suggesting names needs a small model that can write: Qwen3-4B-Instruct (%.1f GB, from Hugging Face). It is downloaded only once.\n\nDownload it?"), NOMI_BYTE / 1e9);
+        virgola(q);
+        if (MessageBoxW(G.win, q, TR(L"Proponi un nome", L"Suggest a name"), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    }
+    avvia(lav_nome, (void *)(intptr_t)f);
+}
+
 static void azione_salva(void) {
     int f = (int)numero(G.feat4, -1);
     if (f < 0) return;
@@ -1934,6 +2042,7 @@ static void prova_avvia(void) {
     int p = G.prova - 1;
     if (p == 4) { avvia_download_modello(); return; }
     if (p == 5) { scarica_se_manca(); if (!G.scaricando) prova_fine(); return; }   // come scegliere lo strato dal menu
+    if (p == 6) { mostra_pagina(3); prova_feature(); azione_nomina(); return; }   // "Proponi un nome": scrive il nome in --foto
     mostra_pagina(p);
     if (p == 0) azione_analizza();
     else if (p == 1) azione_confronta();
@@ -2063,6 +2172,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_SUGGERISCI: azione_suggerisci(); return 0;
         case ID_MOSTRA: { int f = (int)numero(G.feat4, 0); G.feat_sel = f; azione_mostra(f); return 0; }
         case ID_SALVA: azione_salva(); return 0;
+        case ID_NOMINA: azione_nomina(); return 0;
         case ID_ESTENDI:
             if (G.tok_sel >= 0) G.tok_sel = -1;
             else G.frase_intera = !G.frase_intera;
@@ -2162,6 +2272,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") : TR(L"Fatto: a sinistra il modello com'è, a destra con lo steering.", L"Done: on the left the model as it is, on the right with steering."));
         prova_fine();
         return 0;
+    case WM_NOME: {
+        char *pacco = (char *)lp; int f = atoi(pacco); char *nome = strchr(pacco, '\t') + 1;
+        if (f == (int)numero(G.feat4, -1)) {
+            wchar_t *w = W(nome); SetWindowTextW(G.etichetta, w); free(w);
+            stato(TR(L"Nome proposto dal modello: controllalo, correggilo se serve e premi «Salva etichetta».",
+                     L"Name suggested by the model: check it, fix it if needed and press «Save label»."));
+        }
+        if (G.prova == 7) { FILE *t = _wfopen(G.foto, L"wb"); if (t) { fprintf(t, "%d\t%s\n", f, nome); fclose(t); } }
+        free(pacco);
+        if (G.prova == 7) PostMessageW(G.win, WM_CLOSE, 0, 0);
+        return 0;
+    }
     case WM_CORPUS:
         cambia_corpus((char *)lp); free((void *)lp); return 0;
     case WM_FINE_INDICE: {
