@@ -33,6 +33,11 @@ int motore_genera(Motore *m, const char *prompt, int strato, const float *vettor
                   int max_nuovi, float temperatura, uint32_t seme, float penalita,
                   MotorePezzo su_pezzo, void *ud, volatile int *stop);
 
+// Modifica dei vettori all'uscita di `strato` durante le prossime generazioni (fn = NULL: nessuna).
+// fn riceve n_tok vettori consecutivi da n_embd numeri e puo' cambiarli; pos0 = posizione del primo.
+typedef void (*MotoreModifica)(float *h, int n_tok, int n_embd, int pos0, void *ud);
+void motore_modifica(Motore *m, int strato, MotoreModifica fn, void *ud);
+
 // Domanda a un modello "istruito" (col suo formato di conversazione), risposta senza caso
 // (temperatura 0) in out. Restituisce i token prodotti, -1 se il modello non ha un formato.
 int motore_chat(Motore *m, const char *domanda, int max_nuovi, char *out, int n_out, volatile int *stop);

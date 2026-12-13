@@ -29,10 +29,19 @@ typedef struct {
     int n_embd, n_token, max_token;
 } Cattura;
 
+// Modifica durante la generazione: llama.cpp si ferma dopo lo strato, noi cambiamo i vettori,
+// lui riparte dagli strati sopra con quelli cambiati (serve a "spegnere" una feature).
+typedef struct {
+    char nome[32];
+    MotoreModifica fn; void *ud;
+    int pos;                 // posizione del primo token del prossimo blocco
+    float *buf; size_t cap;
+} Modifica;
+
 struct Motore {
     struct llama_model *model;
     struct llama_context *ctx;      // per leggere gli strati (col gancio)
-    struct llama_context *gen;      // per generare: senza gancio, cosi' llama.cpp va a piena velocita'
+    struct llama_context *gen;      // per generare: il gancio interviene solo con una modifica attiva
     const struct llama_vocab *vocab;
     int n_embd, n_strati, n_vocab;
     char desc[128];
@@ -40,7 +49,28 @@ struct Motore {
     int blocchi_gpu;
     char calcolo[256];
     Cattura cat;
+    Modifica mod;
 };
+
+static bool gancio_gen(struct ggml_tensor *t, bool ask, void *ud) {
+    Modifica *g = (Modifica *)ud;
+    if (ask) return g->fn && strcmp(t->name, g->nome) == 0;
+    if (!g->fn || strcmp(t->name, g->nome) != 0 || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) return true;
+    int d = (int)t->ne[0], n = (int)t->ne[1];
+    size_t byte = (size_t)n * d * sizeof(float);
+    if (byte > g->cap) { free(g->buf); g->buf = malloc(byte); g->cap = g->buf ? byte : 0; if (!g->buf) return true; }
+    ggml_backend_tensor_get(t, g->buf, 0, byte);
+    g->fn(g->buf, n, d, g->pos, g->ud);
+    ggml_backend_tensor_set(t, g->buf, 0, byte);
+    g->pos += n;
+    return true;
+}
+
+void motore_modifica(Motore *m, int strato, MotoreModifica fn, void *ud) {
+    snprintf(m->mod.nome, sizeof m->mod.nome, "l_out-%d", strato);
+    m->mod.ud = ud; m->mod.pos = 0;
+    m->mod.fn = fn;
+}
 
 static bool gancio(struct ggml_tensor *t, bool ask, void *ud) {
     Cattura *c = (Cattura *)ud;
@@ -157,6 +187,7 @@ static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
     cp.n_ctx = N_CTX; cp.n_batch = N_CTX; cp.n_ubatch = 512;
     int core = core_fisici();
     cp.n_threads = core; cp.n_threads_batch = core;
+    cp.cb_eval = gancio_gen; cp.cb_eval_user_data = &m->mod;   // inerte finche' non c'e' una modifica
     m->gen = llama_init_from_model(m->model, cp);
     m->cat.n_embd = m->n_embd;
     cp.cb_eval = gancio; cp.cb_eval_user_data = &m->cat;
@@ -211,6 +242,7 @@ void motore_chiudi(Motore *m) {
     if (m->ctx) llama_free(m->ctx);
     if (m->gen) llama_free(m->gen);
     llama_model_free(m->model);
+    free(m->mod.buf);
     free(m);
 }
 
@@ -339,6 +371,7 @@ static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *v
                       int max_nuovi, float temperatura, uint32_t seme, float penalita,
                       MotorePezzo su_pezzo, void *ud, volatile int *stop) {
     pulisci(m->gen);
+    m->mod.pos = 0;
     float *cv = NULL;
     if (vettore && strato >= 1 && strato < m->n_strati) {
         cv = calloc((size_t)m->n_embd * m->n_strati, sizeof(float));

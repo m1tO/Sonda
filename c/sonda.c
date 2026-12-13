@@ -80,7 +80,7 @@ enum {
     ID_MODELLO = 100, ID_SCARICA_MODELLO, ID_STRATO, ID_SCARICA, ID_SCARICA_TUTTI, ID_ANNULLA, ID_BARRA, ID_STATO, ID_TAB,
     ID_TESTO = 200, ID_QUANTE, ID_ANALIZZA, ID_LISTA1, ID_CALORE, ID_ESEMPI1, ID_TITOLO1, ID_ESTENDI,
     ID_GRUPPO_A = 300, ID_GRUPPO_B, ID_QUANTE2, ID_CONFRONTA, ID_LISTA2,
-    ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
+    ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_MODO_SP, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
     ID_ORIG, ID_MOD, ID_INFO3,
     ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
     ID_CORPUS, ID_LINGUA, ID_NOMINA,
@@ -108,11 +108,11 @@ static struct {
     HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato;
     HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi;
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
-    HWND prompt, modo_f, modo_ab, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
+    HWND prompt, modo_f, modo_ab, modo_sp, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
     HWND cb_corpus, bt_lingua, nomina;
     Motore *nominatore;      // il piccolo modello "istruito" che propone i nomi delle feature
-    int lingua_forzata;
+    int lingua_forzata, prova_spegni, ultimo_spegni;
     Ctl ctl[96]; int n_ctl;
     HFONT font, font_b, font_mono, font_mono_b, font_titolo;
     double S;                  // scala DPI
@@ -533,7 +533,7 @@ fine:
 
 // --- 3. steering
 typedef struct {
-    char *prompt; int strato, modo_ab, feature, max_tok; float forza, temp; uint32_t seme;
+    char *prompt; int strato, modo_ab, spegni, feature, max_tok; float forza, temp; uint32_t seme;
     char **a, **b; int na, nb;
 } ArgGenera;
 typedef struct { int quale; } CtxPezzo;
@@ -558,6 +558,27 @@ static float *media_residual(char **frasi, int n, int strato) {
     free(s);
     return m;
 }
+// "Spegni": dove la feature e' accesa si toglie esattamente il suo contributo (valore x freccia di
+// scrittura), dove e' spenta non si tocca nulla. Il primo token (pozzo dell'attenzione) resta com'e'.
+typedef struct { int f, blocchi, prompt_tok, prompt_on, gen_tok, gen_on; const float *dir; } Spegni;
+static void spegni_feature(float *h, int n, int d, int pos0, void *ud) {
+    Spegni *sp = ud;
+    int *I = malloc(sizeof(int) * n * 50), *acc = malloc(sizeof(int) * n); float *V = malloc(sizeof(float) * n * 50);
+    sae_codifica_molti(&G.sae, h, n, 50, I, V, acc);
+    int primo = sp->blocchi++ == 0;
+    for (int t = 0; t < n; t++) {
+        if (pos0 + t == 0) continue;
+        if (primo) sp->prompt_tok++; else sp->gen_tok++;
+        for (int j = 0; j < 50; j++) if (I[t * 50 + j] == sp->f && V[t * 50 + j] > 0) {
+            float v = V[t * 50 + j]; float *r = h + (size_t)t * d;
+            for (int i = 0; i < d; i++) r[i] -= v * sp->dir[i];
+            if (primo) sp->prompt_on++; else sp->gen_on++;
+            break;
+        }
+    }
+    free(I); free(V); free(acc);
+}
+
 static void lav_genera(void *p) {
     ArgGenera *a = p;
     float *v = NULL;
@@ -585,6 +606,8 @@ static void lav_genera(void *p) {
         free(ma); free(mb);
         swprintf(cosa, 512, TR(L"direzione A−B (%d contro %d frasi)", L"A−B direction (%d vs %d sentences)"), a->na, a->nb);
     }
+    Spegni sp = {a->feature, 0, 0, 0, 0, 0, NULL};
+    if (a->spegni) { float *dir = malloc(sizeof(float) * D); memcpy(dir, v, sizeof(float) * D); sp.dir = dir; }
     for (int d = 0; d < D; d++) v[d] *= a->forza * nt;
     CtxPezzo c0 = {0}, c1 = {1};
     stato_da_thread(TR(L"Genero l'originale…", L"Generating the original…"));
@@ -592,15 +615,28 @@ static void lav_genera(void *p) {
     int n0 = motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c0, &G.ferma_lavoro);
     double t1 = adesso();
     if (!G.ferma_lavoro) {
-        stato_da_thread(TR(L"Genero con lo steering…", L"Generating with steering…"));
-        motore_genera(G.m, a->prompt, a->strato, v, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
+        if (a->spegni) {
+            stato_da_thread(TR(L"Genero con la feature spenta…", L"Generating with the feature switched off…"));
+            motore_modifica(G.m, a->strato, spegni_feature, &sp);
+            motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
+            motore_modifica(G.m, a->strato, NULL, NULL);
+        } else {
+            stato_da_thread(TR(L"Genero con lo steering…", L"Generating with steering…"));
+            motore_genera(G.m, a->prompt, a->strato, v, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
+        }
     }
     wchar_t *info = malloc(sizeof(wchar_t) * 1024), f1[32], f2[32];
     swprintf(f1, 32, L"%+.2f", a->forza); virgola(f1);
     swprintf(f2, 32, L"%.1f", n0 > 0 ? n0 / (t1 - t0) : 0.0); virgola(f2);
-    swprintf(info, 1024, TR(L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo", L"Layer %d · %ls · strength %ls (= %.0f on a typical length of %.0f) · %ls tokens per second"),
+    if (a->spegni)
+        swprintf(info, 1024, TR(L"Strato %d · %ls spenta · era accesa su %d di %d token del prompt e su %d di %d token scritti%ls · %ls token al secondo",
+                                L"Layer %d · %ls switched off · it fired on %d of %d prompt tokens and %d of %d written tokens%ls · %ls tokens per second"),
+                 a->strato, cosa, sp.prompt_on, sp.prompt_tok, sp.gen_on, sp.gen_tok,
+                 sp.prompt_on + sp.gen_on ? L"" : TR(L" (mai accesa: il testo non può cambiare)", L" (never fired: the text cannot change)"), f2);
+    else swprintf(info, 1024, TR(L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo", L"Layer %d · %ls · strength %ls (= %.0f on a typical length of %.0f) · %ls tokens per second"),
              a->strato, cosa, f1, fabsf(a->forza) * nt, nt, f2);
     PostMessageW(G.win, WM_FINE_GENERA, 0, (LPARAM)info);
+    free((void *)sp.dir);
 fine:
     free(v); free(a->prompt);
     for (int i = 0; i < a->na; i++) free(a->a[i]);
@@ -1602,6 +1638,7 @@ static void crea_controlli(void) {
     G.modo_f = crea(L"BUTTON", TR(L"Feature dello SAE", L"SAE feature"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_MODO_F, 2);
     G.feat3 = crea(L"EDIT", L"1790", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT3, 2);
     G.modo_ab = crea(L"BUTTON", TR(L"Differenza A−B (scheda Confronta)", L"A−B difference (Compare tab)"), BS_AUTORADIOBUTTON, 0, ID_MODO_AB, 2);
+    G.modo_sp = crea(L"BUTTON", TR(L"Spegni la feature (solo dove si accende)", L"Switch the feature off (only where it fires)"), BS_AUTORADIOBUTTON, 0, ID_MODO_SP, 2);
     SendMessageW(G.modo_f, BM_SETCHECK, BST_CHECKED, 0);
     lbl_forza = etichetta_statica(TR(L"Forza (× lunghezza tipica)", L"Strength (× typical length)"), 2);
     G.forza = crea(L"EDIT", TR(L"0,3", L"0.3"), WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
@@ -1698,7 +1735,8 @@ static void disponi(void) {
     x = L;
     metti(G.modo_f, x, y3, px(130), rh); x += px(132);
     metti(G.feat3, x, y3, px(70), rh); x += px(84);
-    metti(G.modo_ab, x, y3, px(240), rh);
+    metti(G.modo_ab, x, y3, px(240), rh); x += px(250);
+    metti(G.modo_sp, x, y3, px(300), rh);
     y3 += rh + px(8); x = L;
     metti(lbl_forza, x, y3, px(160), rh); x += px(162); metti(G.forza, x, y3, px(60), rh); x += px(74);
     metti(lbl_ntok, x, y3, px(40), rh); x += px(42); metti(G.ntok, x, y3, px(50), rh); x += px(64);
@@ -1770,6 +1808,7 @@ static void azione_genera(void) {
     a->prompt = testo_u8(G.prompt);
     if (!*a->prompt) { stato(TR(L"Scrivi un prompt.", L"Write a prompt.")); free(a->prompt); free(a); return; }
     a->strato = G.strato; a->modo_ab = SendMessageW(G.modo_ab, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    a->spegni = SendMessageW(G.modo_sp, BM_GETCHECK, 0, 0) == BST_CHECKED;
     a->feature = (int)numero(G.feat3, 0); a->forza = (float)numero(G.forza, 0.3);
     a->max_tok = (int)numero(G.ntok, 40); if (a->max_tok < 1) a->max_tok = 1; if (a->max_tok > 500) a->max_tok = 500;
     a->temp = (float)numero(G.temp, 0); a->seme = (uint32_t)numero(G.seme, 0);
@@ -1780,6 +1819,8 @@ static void azione_genera(void) {
     wchar_t *p = W(a->prompt);
     SetWindowTextW(G.orig, p); SetWindowTextW(G.mod, p); free(p);
     SetWindowTextW(G.info3, L"");
+    G.ultimo_spegni = a->spegni;
+    SetWindowTextW(lbl_mod, a->spegni ? TR(L"Con la feature spenta", L"With the feature off") : TR(L"Con steering", L"With steering"));
     if (!avvia(lav_genera, a)) { free(a->prompt); free(a->a); free(a->b); free(a); }
 }
 static void svuota_suggerimenti(void) {
@@ -2173,6 +2214,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_MOSTRA: { int f = (int)numero(G.feat4, 0); G.feat_sel = f; azione_mostra(f); return 0; }
         case ID_SALVA: azione_salva(); return 0;
         case ID_NOMINA: azione_nomina(); return 0;
+        case ID_MODO_F: case ID_MODO_AB: case ID_MODO_SP: {
+            int sp = SendMessageW(G.modo_sp, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            EnableWindow(G.forza, !sp); EnableWindow(lbl_forza, !sp);
+            return 0;
+        }
         case ID_ESTENDI:
             if (G.tok_sel >= 0) G.tok_sel = -1;
             else G.frase_intera = !G.frase_intera;
@@ -2269,7 +2315,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_FINE_GENERA:
         SetWindowTextW(G.info3, (wchar_t *)lp); free((void *)lp);
-        stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") : TR(L"Fatto: a sinistra il modello com'è, a destra con lo steering.", L"Done: on the left the model as it is, on the right with steering."));
+        stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") :
+              G.ultimo_spegni ? TR(L"Fatto: a sinistra il modello com'è, a destra con la feature spenta.", L"Done: on the left the model as it is, on the right with the feature switched off.")
+                              : TR(L"Fatto: a sinistra il modello com'è, a destra con lo steering.", L"Done: on the left the model as it is, on the right with steering."));
         prova_fine();
         return 0;
     case WM_NOME: {
@@ -2349,6 +2397,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
             free(u);
         }
         else if (!wcscmp(argv[i], L"--lingua")) i++;
+        else if (!wcscmp(argv[i], L"--spegni")) { G.prova_spegni = 1; i++; }
         else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
         else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
         else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
@@ -2383,6 +2432,10 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
     else if (G.prova) SetWindowTextW(G.testo, TR(L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.", L"Today at the market bluefin tuna cost 38 euros a kilo, crazy."));
+    if (G.prova_spegni) {
+        SendMessageW(G.modo_f, BM_SETCHECK, BST_UNCHECKED, 0); SendMessageW(G.modo_sp, BM_SETCHECK, BST_CHECKED, 0);
+        EnableWindow(G.forza, FALSE); EnableWindow(lbl_forza, FALSE);
+    }
     if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
     ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : mostra);
     UpdateWindow(h);

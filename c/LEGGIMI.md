@@ -1,4 +1,4 @@
-# Sonda 1.8 per Windows
+# Sonda 1.9 per Windows
 
 Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
 Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal
@@ -82,6 +82,25 @@ Se l'indice esiste già, scegli il corpus per riaprirlo. **Suggerisci feature** 
 risultati per picco di attivazione. Clicca su una riga oppure inserisci un numero e premi
 **Mostra esempi**. Puoi usare lo stesso numero per confrontare corpus diversi.
 Le etichette sono condivise tra corpus dello stesso modello e strato.
+
+## Spegnere una feature
+
+Nella scheda **Steering**, **Spegni la feature (solo dove si accende)** genera due volte lo stesso
+testo: a sinistra il modello com'è, a destra con la feature spenta. Mentre il modello scrive, a ogni
+token Sonda legge lo strato con lo SAE e, se la feature è accesa con valore *v*, toglie *v* volte la
+sua freccia di scrittura: la feature va a zero (verificato rileggendo il vettore) e tutto il resto,
+compresa la "materia oscura", resta uguale. Dove la feature è spenta non si tocca niente, così come
+il primo token. La riga sotto i comandi dice su quanti token del prompt e del testo scritto era accesa;
+se non si è mai accesa, il testo resta identico all'originale.
+
+È diverso dallo steering con forza negativa: −3 sottrae la direzione da ogni token, accesa o no, con una
+spinta (−3 × 189 ≈ −570 sul 1.7B) una decina di volte più forte di qualunque attivazione reale. Spegnere
+è l'esperimento pulito per chiedersi "questa feature conta per quello che il modello scrive?".
+Spesso conta meno del previsto: con la 14294 (automobili) spenta, "My mechanic told me that my car"
+continua comunque a parlare di batteria e alternatore, perché il concetto è anche altrove.
+
+Tecnicamente: il contesto di generazione di llama.cpp ha un gancio sul tensore `l_out-N`; con una
+modifica attiva llama.cpp si ferma dopo lo strato, Sonda cambia i vettori e il calcolo riparte da lì.
 
 ## Nomi proposti dal modello
 
