@@ -17,7 +17,7 @@ gcc $FL -O3 -DSUFFISSO=_avx2 -mavx2 -mfma -c sae_kern.c -o obj/k2.o
 gcc $FL -O3 -DSUFFISSO=_base -c sae_kern.c -o obj/k0.o
 windres sonda.rc -O coff -o obj/sonda_res.o
 gcc $FL -fopenmp -municode -mwindows -I$L/include -I$L/ggml/include \
-    sonda.c motore.c sae.c dati.c scarica.c corpus.c piattaforma.c obj/k512.o obj/k2.o obj/k0.o obj/sonda_res.o -o dist/Sonda.exe \
+    sonda.c motore.c sae.c dati.c scarica.c corpus.c piattaforma.c nomi.c puff.c obj/k512.o obj/k2.o obj/k0.o obj/sonda_res.o -o dist/Sonda.exe \
     $B/src/libllama.dll.a $B/ggml/src/libggml.dll.a $B/ggml/src/libggml-base.dll.a \
     -lwinhttp -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -static-libgcc -Wl,-Bstatic -lgomp -lpthread -Wl,-Bdynamic -lm
 cp $B/bin/*.dll dist/

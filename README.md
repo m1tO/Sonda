@@ -4,11 +4,12 @@
 
 ## English
 
-**Sonda** is a Windows x64 app for looking inside Qwen3 language models. Type a sentence and see which
+**Sonda** is a Windows x64 app for looking inside Qwen3 and Qwen3.5 language models. Type a sentence and see which
 features of a sparse autoencoder (SAE) light up on each token; compare two groups of sentences; steer the
 model by adding a feature's direction while it writes, or switch a feature off exactly where it fires; browse the strongest examples of any feature on a
 built-in corpus, a sample of web text, or your own text files. A small local model (Qwen3-4B-Instruct) can suggest a
-name for a feature from its examples. It is written in C on top of llama.cpp and
+name for a feature from its examples; for one layer of each Qwen3.5 model, the names already written by
+[Neuronpedia](https://www.neuronpedia.org/qwen-scope) are downloaded and shown, marked [NP]. It is written in C on top of llama.cpp and
 uses the [Qwen-Scope](https://huggingface.co/Qwen) SAEs. Everything runs locally, on the CPU or on a
 compatible NVIDIA GPU. The interface is in English or Italian (it follows the Windows language; the button
 at the top right switches it).
@@ -32,7 +33,7 @@ MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and da
 
 ## Italiano
 
-**Sonda 1.9** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia col tasto in alto a destra. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
+**Sonda 2.0** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 e Qwen3.5 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia col tasto in alto a destra. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
 
 ## Scaricala
 
@@ -57,6 +58,7 @@ Gli esempi aiutano a formulare ipotesi sul significato delle feature. I numeri d
 - **Steering** affianca il testo generato dal modello originale a quello generato modificando le attivazioni: aggiungendo la direzione di una feature, oppure **spegnendo** una feature solo dove si accende.
 - **Esplora feature** cerca esempi nelle 544 frasi incluse, in un campione dal web o nei file di testo importati sul PC.
   **Proponi un nome** fa leggere gli esempi a un piccolo modello locale (Qwen3-4B-Instruct, 2,5 GB) che propone un nome per la feature: lo controlli e lo salvi tu.
+- **Qwen3.5 (2B, 9B, 27B)**: per uno strato di ciascuno ci sono già i nomi di quasi tutte le feature, scritti da [Neuronpedia](https://www.neuronpedia.org/qwen-scope). Sonda li scarica e li mostra con davanti **[NP]**; nel menu quello strato è segnato «con i nomi».
 
 ## Compilarla
 
@@ -75,6 +77,8 @@ Sonda è distribuita con licenza [MIT](LICENSE).
 Quello che Sonda usa o scarica ha le sue licenze:
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): MIT, inclusa nell'installer.
-- Modelli [Qwen3](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher); quello del modello che propone i nomi (Qwen3-4B-Instruct-2507, Apache 2.0) da [unsloth](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF).
+- `puff.c` di Mark Adler (decompressione gzip, dalla distribuzione di [zlib](https://github.com/madler/zlib)): licenza zlib.
+- Modelli [Qwen3 e Qwen3.5](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher); quello del modello che propone i nomi (Qwen3-4B-Instruct-2507, Apache 2.0) da [unsloth](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF).
 - Testo dal web: Wikipedia (CC BY-SA 4.0), FineWeb e FineWeb-2 (ODC-By 1.0), codeparrot (licenze dei singoli file). L'elenco esatto viene salvato accanto al corpus scaricato.
+- Nomi delle feature dei Qwen3.5: scaricati quando servono dall'archivio pubblico di [Neuronpedia](https://www.neuronpedia.org) (scritti da un modello), non inclusi nell'installer.
 - Le librerie NVIDIA CUDA incluse nell'installer seguono la licenza di NVIDIA.

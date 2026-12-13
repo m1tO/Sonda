@@ -24,6 +24,7 @@
 #include <wchar.h>
 
 #include "dati.h"
+#include "nomi.h"
 #include "motore.h"
 #include "sae.h"
 #include "scarica.h"
@@ -42,6 +43,9 @@ typedef struct {
     const char *dl_file;
     uint64_t dl_byte;
     const char *dl_sha;       // impronta SHA-256 pubblicata, per controllare il file scaricato
+    // nomi gia' scritti da Neuronpedia (solo per uno strato): modello e SAE come li chiama Neuronpedia
+    const char *np_modello, *np_sae;
+    int np_strato;
 } Voce;
 
 #define MRAD "https://huggingface.co/mradermacher/"
@@ -64,6 +68,24 @@ static const Voce CAT[] = {
      "Qwen/SAE-Res-Qwen3-30B-A3B-Base-W32K-L0_50", 48, 50, 24, 0.537, "Qwen3-30B-A3B-Base/",
      MRAD "Qwen3-30B-A3B-Base-GGUF/resolve/main/Qwen3-30B-A3B-Base.Q4_K_M.gguf", "Qwen3-30B-A3B-Base.Q4_K_M.gguf", 18556686336ull,
      "9f993bc986dfe1fc93e7064fd4b6aba4dd45a57a0f881a9b3b28e254ca150228"},
+    // Qwen3.5: 3 strati su 4 hanno l'attenzione lineare. SAE con k = 100; per uno strato
+    // Neuronpedia ha gia' dato un nome a quasi tutte le feature.
+    {"Qwen3.5-2B-Base", {"Qwen3.5-2B-Base.f16.gguf"},
+     "Qwen/SAE-Res-Qwen3.5-2B-Base-W32K-L0_100", 24, 100, 11, 0.537, "Qwen3.5-2B-Base/",
+     MRAD "Qwen3.5-2B-Base-GGUF/resolve/main/Qwen3.5-2B-Base.f16.gguf", "Qwen3.5-2B-Base.f16.gguf", 3775709312ull,
+     "38ad628a6bce73b4848b2ce9e247ef7d16d635e0ebc9cf5be9b03293e1e794cd",
+     "qwen3.5-2b-pt", "11-qwenscope-res-32k", 11},
+    {"Qwen3.5-9B-Base", {"Qwen3.5-9B-Base.Q8_0.gguf"},
+     "Qwen/SAE-Res-Qwen3.5-9B-Base-W64K-L0_100", 32, 100, 15, 2.15, "Qwen3.5-9B-Base/",
+     MRAD "Qwen3.5-9B-Base-GGUF/resolve/main/Qwen3.5-9B-Base.Q8_0.gguf", "Qwen3.5-9B-Base.Q8_0.gguf", 9527501888ull,
+     "ab09888213f2c7fc9fac39cb4ed35a220c38a3eb8d4519d5ffb0ffbff478d697",
+     "qwen3.5-9b-pt", "15-qwenscope-res-64k", 15},
+    // non e' un modello "Base": e' gia' addestrato a rispondere
+    {"Qwen3.5-27B", {"Qwen3.5-27B.Q4_K_M.gguf"},
+     "Qwen/SAE-Res-Qwen3.5-27B-W80K-L0_100", 64, 100, 31, 3.36, "Qwen3.5-27B/",
+     MRAD "Qwen3.5-27B-GGUF/resolve/main/Qwen3.5-27B.Q4_K_M.gguf", "Qwen3.5-27B.Q4_K_M.gguf", 16540272320ull,
+     "7d206d0d8002c6ebf2233f3ae0b143539483e5cdbf4ed4f7198d6bbf6a1e0316",
+     "qwen3.5-27b", "31-qwenscope-res-80k", 31},
 };
 #define N_CAT ((int)(sizeof CAT / sizeof CAT[0]))
 #define MAX_STRATI 64
@@ -73,7 +95,7 @@ static const Voce CAT[] = {
 // ------------------------------------------------------------------ messaggi
 enum {
     WM_FINE_CARICA = WM_APP + 1, WM_FINE_ANALISI, WM_PEZZO, WM_FINE_GENERA, WM_STATO,
-    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO, WM_NOME,
+    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO, WM_NOME, WM_NOMI_FINE,
 };
 
 enum {
@@ -138,6 +160,8 @@ static struct {
     volatile LONG occupato;    // lavoro di calcolo in corso
     volatile int ferma_lavoro;
     volatile LONG scaricando;
+    volatile LONG scaricando_nomi;
+    Nomi nomi; int nomi_mod;   // nomi di Neuronpedia caricati e di quale modello (-1 = nessuno)
     volatile int ferma_download;
 
     Analisi *an;
@@ -264,9 +288,21 @@ static void percorso_corpus(const char *nome, char *out) {
 static void chiave_etichetta(int mod, int strato, int f, char *out, int n) {
     snprintf(out, n, "%sL%d/%d", CAT[mod].pref, strato, f);
 }
-static const char *etichetta_di(int strato, int f) {
+static const char *etichetta_utente(int strato, int f) {
     char k[128]; chiave_etichetta(G.modello_caricato >= 0 ? G.modello_caricato : G.modello, strato, f, k, sizeof k);
     return etichette_trova(&G.et, k);
+}
+// Da mostrare: l'etichetta dell'utente, se no il nome di Neuronpedia con davanti "[NP]".
+static const char *etichetta_di(int strato, int f) {
+    const char *e = etichetta_utente(strato, f);
+    if (e) return e;
+    static __thread char b[700];
+    int mod = G.modello_caricato >= 0 ? G.modello_caricato : G.modello;
+    if (G.nomi_mod != mod || strato != CAT[mod].np_strato) return NULL;
+    const char *n = nomi_trova(&G.nomi, f);
+    if (!n) return NULL;
+    snprintf(b, sizeof b, "[NP] %s", n);
+    return b;
 }
 
 // ------------------------------------------------------------------ configurazione
@@ -563,14 +599,15 @@ static float *media_residual(char **frasi, int n, int strato) {
 typedef struct { int f, blocchi, prompt_tok, prompt_on, gen_tok, gen_on; const float *dir; } Spegni;
 static void spegni_feature(float *h, int n, int d, int pos0, void *ud) {
     Spegni *sp = ud;
-    int *I = malloc(sizeof(int) * n * 50), *acc = malloc(sizeof(int) * n); float *V = malloc(sizeof(float) * n * 50);
-    sae_codifica_molti(&G.sae, h, n, 50, I, V, acc);
+    int K = CAT[G.modello_caricato].k;
+    int *I = malloc(sizeof(int) * n * K), *acc = malloc(sizeof(int) * n); float *V = malloc(sizeof(float) * n * K);
+    sae_codifica_molti(&G.sae, h, n, K, I, V, acc);
     int primo = sp->blocchi++ == 0;
     for (int t = 0; t < n; t++) {
         if (pos0 + t == 0) continue;
         if (primo) sp->prompt_tok++; else sp->gen_tok++;
-        for (int j = 0; j < 50; j++) if (I[t * 50 + j] == sp->f && V[t * 50 + j] > 0) {
-            float v = V[t * 50 + j]; float *r = h + (size_t)t * d;
+        for (int j = 0; j < K; j++) if (I[t * K + j] == sp->f && V[t * K + j] > 0) {
+            float v = V[t * K + j]; float *r = h + (size_t)t * d;
             for (int i = 0; i < d; i++) r[i] -= v * sp->dir[i];
             if (primo) sp->prompt_on++; else sp->gen_on++;
             break;
@@ -993,6 +1030,37 @@ static void avvia_download_modello(void) {
     if (h) CloseHandle(h);
     aggiorna_tasti();
 }
+// ------------------------------------------------------------------ nomi di Neuronpedia
+static void percorso_nomi(int mod, char *out, int n) {
+    snprintf(out, n, "%s\\nomi\\%s_%s.tsv", G.dir_dati, CAT[mod].np_modello, CAT[mod].np_sae);
+}
+static unsigned __stdcall lav_nomi(void *p) {
+    int mod = (int)(intptr_t)p;
+    char dir[MAX_PATH], dest[MAX_PATH], err[512] = "";
+    snprintf(dir, sizeof dir, "%s\\nomi", G.dir_dati); crea_cartella(dir);
+    percorso_nomi(mod, dest, sizeof dest);
+    int r = nomi_scarica_neuronpedia(CAT[mod].np_modello, CAT[mod].np_sae, 0, dest, dir, NULL, NULL, err, sizeof err);
+    wchar_t *msg = NULL;
+    if (r) { msg = malloc(sizeof(wchar_t) * 700); swprintf(msg, 700, TR(L"Nomi di Neuronpedia non scaricati: %hs", L"Neuronpedia names not downloaded: %hs"), err); }
+    InterlockedExchange(&G.scaricando_nomi, 0);
+    PostMessageW(G.win, WM_NOMI_FINE, mod, (LPARAM)msg);
+    return 0;
+}
+// Col modello caricato: se ha i nomi, li legge dal disco o li scarica (circa 1 MB, mezzo minuto).
+static void prepara_nomi(void) {
+    int mod = G.modello_caricato;
+    if (mod < 0 || !CAT[mod].np_modello || G.nomi_mod == mod) return;
+    char p[MAX_PATH]; percorso_nomi(mod, p, sizeof p);
+    if (esiste(p)) {
+        nomi_libera(&G.nomi); G.nomi_mod = -1;
+        if (!nomi_carica(&G.nomi, p, 131072)) G.nomi_mod = mod;
+        return;
+    }
+    if (InterlockedCompareExchange(&G.scaricando_nomi, 1, 0) != 0) return;
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, lav_nomi, (void *)(intptr_t)mod, 0, NULL);
+    if (h) CloseHandle(h); else InterlockedExchange(&G.scaricando_nomi, 0);
+}
+
 static void avvia_download(int tutti);
 // Strato scelto dal menu: se il suo SAE non c'e', parte subito il download (o appena finisce quello in corso).
 static int strato_in_coda = -1;
@@ -1265,6 +1333,16 @@ static void lv_colonne(HWND lv, const wchar_t **titoli, const int *larg, int n) 
     }
     SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
 }
+// l'ultima colonna (l'etichetta) prende tutto lo spazio che resta: i nomi di Neuronpedia sono lunghi
+static void lv_ultima_riempie(HWND lv) {
+    HWND hd = (HWND)SendMessageW(lv, LVM_GETHEADER, 0, 0);
+    int n = (int)SendMessageW(hd, HDM_GETITEMCOUNT, 0, 0), somma = 0;
+    if (n < 2) return;
+    for (int i = 0; i < n - 1; i++) somma += (int)SendMessageW(lv, LVM_GETCOLUMNWIDTH, i, 0);
+    RECT r; GetClientRect(lv, &r);
+    int w = r.right - somma; if (w < px(120)) w = px(120);
+    SendMessageW(lv, LVM_SETCOLUMNWIDTH, n - 1, w);
+}
 static void lv_riga(HWND lv, int riga, LPARAM dato, int n, ...) {
     va_list a; va_start(a, n);
     for (int i = 0; i < n; i++) {
@@ -1512,6 +1590,11 @@ static void riempi_strati(void) {
         char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok);
         wchar_t b[96];
         if (ok) swprintf(b, 96, TR(L"Strato %d · pronto", L"Layer %d · ready"), s);
+        if (v->np_modello && s == v->np_strato) {
+            if (ok) swprintf(b, 96, TR(L"Strato %d · pronto · con i nomi", L"Layer %d · ready · with names"), s);
+            else swprintf(b, 96, TR(L"Strato %d · con i nomi · da scaricare", L"Layer %d · with names · to download"), s);
+            SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b); continue;
+        }
         else if (v->gb_strato < 1) swprintf(b, 96, TR(L"Strato %d · da scaricare (%.0f MB)", L"Layer %d · to download (%.0f MB)"), s, v->gb_strato * 1000);
         else { swprintf(b, 96, TR(L"Strato %d · da scaricare (%.2f GB)", L"Layer %d · to download (%.2f GB)"), s, v->gb_strato); virgola(b); }
         SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b);
@@ -1716,7 +1799,7 @@ static void disponi(void) {
     int wl = (int)(Wd * 0.5);
     metti(G.titolo1, L, yl, wl - px(136), rh);
     metti(G.estendi, L + wl - px(128), yl, px(128), rh);
-    metti(G.lista1, L, yl + rh + px(4), wl, B - yl - rh - px(4));
+    metti(G.lista1, L, yl + rh + px(4), wl, B - yl - rh - px(4)); lv_ultima_riempie(G.lista1);
     metti(G.esempi1, L + wl + px(8), yl, Wd - wl - px(8), B - yl);
 
     // 2
@@ -1764,7 +1847,7 @@ static void disponi(void) {
     metti(G.etichetta, xr, y4 + px(22), wr - px(256), rh); metti(G.nomina, R - px(248), y4 + px(22), px(120), rh);
     metti(G.salva, R - px(120), y4 + px(22), px(120), rh);
     int ys = y4 + px(22) + rh + px(8), hs = (B - ys - px(44)) / 2;
-    metti(lbl_sugg, xr, ys, wr, px(20)); metti(G.sugg, xr, ys + px(22), wr, hs);
+    metti(lbl_sugg, xr, ys, wr, px(20)); metti(G.sugg, xr, ys + px(22), wr, hs); lv_ultima_riempie(G.sugg);
     metti(lbl_tutte, xr, ys + px(22) + hs + px(6), wr, px(20)); metti(G.tutte, xr, ys + px(44) + hs + px(6), wr, B - (ys + px(44) + hs + px(6)));
 }
 
@@ -1871,7 +1954,7 @@ static void azione_suggerisci(void) {
 }
 static void azione_mostra(int f) {
     riempi_esempi(&G.es4, G.esempi4, G.strato, f, 20);
-    const char *e = etichetta_di(G.strato, f);
+    const char *e = etichetta_utente(G.strato, f);
     wchar_t *we = W(e ? e : ""); SetWindowTextW(G.etichetta, we); free(we);
 }
 static void azione_nomina(void) {
@@ -2264,12 +2347,24 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         MessageBeep(MB_ICONWARNING);
         prova_fine();
         return 0;
+    case WM_NOMI_FINE:
+        if (lp) { SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp); return 0; }
+        prepara_nomi();
+        if (G.nomi_mod >= 0) {
+            int k = 0; for (int i = 0; i < G.nomi.n; i++) k += G.nomi.nome[i] != NULL;
+            stato(TR(L"Nomi di Neuronpedia pronti: %d feature dello strato %d hanno un nome (segnato [NP]).", L"Neuronpedia names ready: %d features of layer %d have a name (marked [NP])."), k, CAT[G.nomi_mod].np_strato);
+            if (G.an) riempi_lista1(0);                   // la tabella di "Cosa si accende" prende i nomi
+            if (G.pagina == 3 && !G.occupato) aggiorna_esplora();
+        }
+        return 0;
     case WM_FINE_CARICA:
+        if (lp >= 0) prepara_nomi();
         aggiorna_tasti(); aggiorna_etichette_tutte();
         if (G.prova && (lp >= 0 || G.prova == 5)) G.prova_in_coda = 1;
         if (!G.prova && G.pagina == 3 && lp >= 0) aggiorna_esplora();
         return 0;
     case WM_TIMER:
+        if (wp == 1 && G.scaricando_nomi) return 0;   // prova: la foto aspetta i nomi di Neuronpedia
         if (wp == 1) { KillTimer(h, 1); scatta_foto(); DestroyWindow(h); }
         return 0;
     case WM_FINE_ANALISI: {
@@ -2374,7 +2469,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     (void)prec; (void)cmd;
-    G.ist = ist; G.modello_caricato = -1; G.sae_strato = -1; G.tok_sel = -1; G.tok_sopra = -1; G.ix_strato = -1;
+    G.ist = ist; G.modello_caricato = -1; G.nomi_mod = -1; G.sae_strato = -1; G.tok_sel = -1; G.tok_sopra = -1; G.ix_strato = -1;
     InitializeCriticalSection(&G.cs_m);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};

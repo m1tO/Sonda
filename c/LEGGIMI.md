@@ -1,4 +1,4 @@
-# Sonda 1.9 per Windows
+# Sonda 2.0 per Windows
 
 Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
 Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal
@@ -127,6 +127,33 @@ e 6 dove è spenta (verificato col modello), e deve trovare i 6 giusti. A caso s
 
 Nella prova il modello vedeva 6 esempi; nella app ne vede 12.
 
+## Nomi già pronti di Neuronpedia (Qwen3.5)
+
+Per i tre Qwen3.5 c'è uno strato in cui quasi tutte le feature hanno già un nome: lo ha scritto
+[Neuronpedia](https://www.neuronpedia.org/qwen-scope) con un modello (gemini-2.5-flash-lite) che
+ha guardato gli esempi, per gli stessi SAE Qwen-Scope che usa Sonda (quelli con k = 100).
+
+| voce | strato con i nomi | feature con un nome |
+|---|---|---|
+| Qwen3.5-2B-Base | 11 | 32.248 su 32.768 |
+| Qwen3.5-9B-Base | 15 | 60.358 su 65.536 |
+| Qwen3.5-27B | 31 | 77.323 su 81.920 |
+
+Nel menu quello strato è segnato «con i nomi». Quando carichi il modello, Sonda scarica i nomi
+dall'archivio pubblico di Neuronpedia (circa 1 MB compresso, mezzo minuto) e li salva in
+`%LOCALAPPDATA%\Sonda\nomi`. Compaiono con davanti **[NP]** dove compaiono le etichette: nella
+tabella di «Cosa si accende», nelle feature selettive, nel titolo degli esempi e nello steering.
+La tua etichetta, se la salvi, ha sempre la precedenza; la casella dell'etichetta resta vuota
+finché non ne scrivi una, così un nome di Neuronpedia non diventa tuo per sbaglio. Sono in inglese,
+scritti guardando testo soprattutto inglese: per le feature molto generiche, accese su migliaia di
+token, il nome può essere vago o fuorviante. Gli esempi restano il riferimento.
+
+Controllo fatto il 13/12: per 12 feature scelte a caso Sonda rilegge l'esempio più forte che
+mostra Neuronpedia. La feature si accende sullo stesso token, con quasi lo stesso valore, in
+8 casi su 11 per il 2B (gli altri sono attivazioni deboli), in 11 su 12 per il 9B (il dodicesimo
+è lo stesso «a capo» scritto in un altro modo) e in 12 su 12 per il 27B, anche compresso. Quindi i numeri delle feature coincidono e i nomi
+valgono davvero per gli SAE di Sonda.
+
 Sonda salva una copia dei testi importati e l'indice contiene i testi da cui ricava gli esempi.
 La disinstallazione conserva entrambi. Per eliminare i dati di un corpus, a programma chiuso
 rimuovi il suo file nella cartella `corpus` e i relativi `<modello>_<corpus>_L<strato>.idx`
@@ -206,6 +233,13 @@ e controlla l'impronta SHA-256. Misurati contro l'originale il 13/12 (feature ug
 | Qwen3-8B-Base | `Qwen3-8B-Base.f16.gguf` | 16,4 | 99,7% |
 | Qwen3-8B-Base compresso | `Qwen3-8B-Base.Q8_0.gguf` | 8,7 | 98,7% (per PC con 16 GB) |
 | Qwen3-30B-A3B-Base | `Qwen3-30B-A3B-Base.Q4_K_M.gguf` | 18,6 | ~90%; le 10 più forti 99-100% |
+| Qwen3.5-2B-Base | `Qwen3.5-2B-Base.f16.gguf` | 3,8 | stesse attivazioni di Neuronpedia |
+| Qwen3.5-9B-Base | `Qwen3.5-9B-Base.Q8_0.gguf` | 9,5 | stesse attivazioni di Neuronpedia |
+| Qwen3.5-27B | `Qwen3.5-27B.Q4_K_M.gguf` | 16,5 | stesse attivazioni di Neuronpedia |
+
+I Qwen3.5 sono fatti in modo diverso: in 3 strati su 4 l'attenzione è lineare (Gated DeltaNet) e
+gli SAE sono addestrati con k = 100 invece di 50. Il 27B non è un modello «Base»: è già addestrato
+a rispondere. I loro SAE pesano 537 MB a strato per il 2B, 2,15 GB per il 9B, 3,36 GB per il 27B.
 
 Se nella cartella c'è una versione convertita da noi (f32/bf16) la app usa quella.
 

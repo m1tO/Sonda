@@ -27,7 +27,7 @@ gcc $FL -O3 -DSUFFISSO=_avx512 -mavx512f -mavx2 -mfma -c sae_kern.c -o "$O/k512.
 gcc $FL -O3 -DSUFFISSO=_avx2 -mavx2 -mfma -c sae_kern.c -o "$O/k2.o"
 gcc $FL -O3 -DSUFFISSO=_base -c sae_kern.c -o "$O/k0.o"
 
-MOTORE="motore.c sae.c dati.c scarica.c corpus.c piattaforma.c $O/k512.o $O/k2.o $O/k0.o"
+MOTORE="motore.c sae.c dati.c scarica.c corpus.c piattaforma.c nomi.c puff.c $O/k512.o $O/k2.o $O/k0.o"
 INC="-I$L/include -I$L/ggml/include"
 LIBS="-L$B/bin -lllama -lggml -lggml-base -lcurl -fopenmp -lm -ldl -Wl,-rpath,\$ORIGIN"
 
