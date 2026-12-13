@@ -1,0 +1,189 @@
+# Sonda 1.6 per Windows
+
+Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
+Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal
+file `.pt`, senza Python.
+
+## Avvio
+
+Sonda si apre senza caricare modelli. Scegli il modello dalla tendina in alto a sinistra.
+Se è già sul PC, il caricamento parte subito. Altrimenti premi **Scarica il modello**.
+Se scegli l'ultimo modello usato, ritrovi lo strato salvato. Cambiando modello viene
+selezionato lo strato di partenza del nuovo modello (14, 18 o 24).
+Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare il modello indicato.
+
+## Cosa si accende
+
+Premi **Analizza**. La lista mostra le 50 feature più forti della frase e il numero
+totale di feature attive. Ogni feature compare una volta, con la sua intensità massima.
+Il primo token è escluso dal riepilogo delle frasi con più token.
+
+- **Mostra tutte** espande la lista senza ripetere l'analisi. **Prime 50** la richiude.
+- **Max feature** cambia subito il numero di righe del riepilogo.
+- Clicca un token nella frase per vedere tutte le sue attivazioni positive, fino a 50,
+  anche quelle assenti dal riepilogo. Scorri la lista per vedere le più deboli.
+  Clicca di nuovo lo stesso token o premi **Torna alla frase** per tornare al riepilogo.
+
+## Accelerazione automatica NVIDIA
+
+A destra delle quattro schede ci sono due riquadri sempre visibili. **Modello** indica
+dove sono caricati gli strati, **SAE** indica il dispositivo per la matrice di lettura
+dello strato selezionato. Il testo mostra la configurazione anche tra un calcolo e
+l'altro. «In attesa» indica che il relativo componente non è ancora caricato.
+
+- **GPU (CUDA)** in verde indica che gli strati e l'uscita del modello sono sulla GPU NVIDIA.
+- **CPU + GPU** in viola indica quanti strati del modello stanno sulla scheda. Gli altri restano
+  al processore. Il motore sposta per primi gli ultimi strati, quindi le letture che si
+  fermano prima di raggiungerli possono ancora svolgersi sulla CPU.
+- **CPU** in blu indica che il modello usa il processore. È il comportamento previsto anche
+  sui PC AMD o Intel privi di schede NVIDIA compatibili.
+
+Con più schede CUDA, Sonda sceglie quella con più memoria libera al caricamento del modello.
+Stima il numero di strati che entrano in memoria leggendo le dimensioni dal GGUF.
+Riserva 1,5 GiB per contesti e SAE, 2,5 GiB per gli 8B. Se il caricamento restituisce
+un errore, riprova con metà degli strati e poi sulla CPU.
+
+Dopo l'apertura dello SAE il titolo mostra anche dove viene eseguito il calcolo della
+matrice di lettura. Se manca memoria o il calcolo restituisce un errore, lo SAE usa la CPU.
+La selezione delle 50 feature, la ricostruzione e la gestione dei testi restano sulla CPU.
+Ordine delle somme e arrotondamenti possono cambiare fra CPU e GPU.
+
+L'installer include il modulo CUDA 12.4 per Windows x64 e le sue librerie. Per usarlo
+servono una scheda e un driver NVIDIA compatibili e il runtime Microsoft Visual C++ x64.
+Il programma non modifica i driver. Vedi anche CUDA.txt.
+Per una prova solo CPU avvia Sonda con la variabile d'ambiente SONDA_CUDA=0.
+SONDA_LOG impostata sul percorso di un file registra la scelta del dispositivo.
+
+## Scegliere i testi
+
+Apri **Esplora feature** e scegli un **Corpus**.
+
+- **Frasi di esempio** apre le 544 frasi incluse. Gli indici precedenti continuano a funzionare.
+- **Testo dal web** scarica alla prima selezione un campione di pagine in cinque lingue,
+  Wikipedia in italiano e inglese e codice Python. Le richieste vanno a Hugging Face.
+  Ritrovi `web.txt` e il riepilogo delle fonti e delle licenze per raccolta in `web.fonti.txt`
+  nella cartella `%LOCALAPPDATA%\Sonda\corpus`. Il campione può cambiare se cambia la fonte.
+- **Aggiungi i miei testi…** crea un corpus locale da uno o più file `.txt`.
+  Puoi selezionarli insieme con Ctrl o Maiusc. I file restano sul PC.
+  Sono supportati UTF-8, UTF-16 LE con BOM e Windows-1252, fino a 200 MiB per file.
+  Sonda usa il nome del primo file, indica quanti altri file hai aggiunto e numera i doppioni.
+  I corpus importati ricompaiono nella tendina tra il web e il comando di importazione.
+
+Scegli modello e strato, poi premi **Costruisci indice**. Con **Ferma** puoi interrompere il lavoro.
+Se l'indice esiste già, scegli il corpus per riaprirlo. **Suggerisci feature** mostra fino a 40
+risultati per picco di attivazione. Clicca su una riga oppure inserisci un numero e premi
+**Mostra esempi**. Puoi usare lo stesso numero per confrontare corpus diversi.
+Le etichette sono condivise tra corpus dello stesso modello e strato.
+
+Sonda salva una copia dei testi importati e l'indice contiene i testi da cui ricava gli esempi.
+La disinstallazione conserva entrambi. Per eliminare i dati di un corpus, a programma chiuso
+rimuovi il suo file nella cartella `corpus` e i relativi `<modello>_<corpus>_L<strato>.idx`
+nella cartella `indici`. Per gli esempi il nome rimane `<modello>_L<strato>.idx`.
+
+### Come viene costruito l'indice
+
+I file importati vengono separati per paragrafi se ci sono righe vuote, altrimenti per righe.
+I pezzi oltre 1.000 byte vengono divisi preferendo fine riga o fine frase. Ogni pezzo passa
+separatamente nel modello, che legge al massimo 512 token e si ferma allo strato richiesto.
+Il primo token di ogni pezzo viene escluso. Lo SAE riceve lotti di 512 vettori,
+più l'ultimo lotto parziale. L'indice conserva il totale dei token utili e per ogni feature
+il conteggio e i 12 esempi con il picco più alto.
+
+Le soglie di selettività sono 5–30 attivazioni per 7.701 token utili, arrotondate all'intero
+più vicino con minimo 1. Per i vecchi indici `SONDAIX1` restano 5–30 perché manca il totale.
+`SONDAIX2` registra il totale. `SONDA_TUTTO=1` disattiva l'arresto anticipato per le prove.
+
+## Pezzi
+
+| file | cosa fa |
+|---|---|
+| `motore.c` | llama.cpp visto dalla finestra: legge l'uscita di uno strato (`l_out-N`), genera, fa lo steering (`cvec`) |
+| `sae.c` | apre `layerN.sae.pt` (zip + pickle letti a mano, file mappato in memoria), codifica TopK, ricostruisce |
+| `dati.c` | indice degli esempi (`.idx`) ed etichette (`etichette.json`, lo stesso della app Python) |
+| `scarica.c` | download da Hugging Face con WinHTTP, riprende se si interrompe |
+| `sonda.c` | la finestra |
+| `prova_*.c`, `misura.c`, `confronta*.py` | le prove del nove fatte il 13/12 |
+
+## Compilare
+
+Su Windows x64 servono Git per Windows con Git Bash e w64devkit (provato con la versione 2.12.0).
+Aggiungi la cartella `bin` di w64devkit al PATH. Dalla radice del progetto apri PowerShell
+e prepara la versione di llama.cpp usata da Sonda.
+
+```powershell
+Set-Location c
+git clone --depth 1 --branch b12977 https://github.com/ggml-org/llama.cpp.git llama.cpp
+cmake -S llama.cpp -B llama.cpp/build-gen -G "MinGW Makefiles" `
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON `
+  -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF `
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=OFF `
+  "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++ -Wl,-Bstatic -lpthread -Wl,-Bdynamic"
+$cpu = @('x64','sse42','sandybridge','ivybridge','piledriver','haswell','skylakex',
+         'cannonlake','cascadelake','icelake','cooperlake','zen4','alderlake','sapphirerapids') |
+       ForEach-Object { "ggml-cpu-$_" }
+cmake --build llama.cpp/build-gen --parallel 8 --target llama @cpu
+```
+
+In Git Bash, dalla cartella `c`, esegui `./compila.sh`. Avvia `dist/Sonda.exe` lasciando
+le DLL e `corpus.txt` nella stessa cartella. Per compilare anche la prova numerica aggiungi
+`--test`. Sonda sceglie all'avvio tra 14 varianti CPU. Lo SAE usa AVX-512, AVX2 o il codice di base.
+
+Per creare l'installer completo usa `./compila.sh --cuda` e poi `makensis installer.nsi`.
+Lo script `prepara-cuda.ps1` scarica due archivi di llama.cpp b12977, verifica revisione e
+SHA-256 ed estrae quattro DLL in `dist\cuda`. Gli archivi restano in `obj\cuda`.
+Il risultato è `Sonda-installa.exe`, installabile per l'utente corrente.
+
+⚠️ **OpenMP spento** (`GGML_OPENMP=OFF`): con GCC su Windows dimezzava la velocità (30B: 9,5 → 23 token/s).
+⚠️ Processori diversi possono dare frasi leggermente diverse a temperatura 0 (somme in ordine diverso:
+quando due parole sono quasi alla pari basta un arrotondamento). Le letture (feature) restano le stesse.
+
+## Dati
+
+`%LOCALAPPDATA%\Sonda\sonda.ini` dice dove stanno modelli, SAE, indici, etichette, corpus.
+Gli SAE scaricati dalla app vanno in `%LOCALAPPDATA%\Sonda\sae\`; quelli già scaricati dalla app
+Python (cache di Hugging Face) vengono trovati e usati senza riscaricarli.
+
+## Modelli
+
+La app li scarica da sola (tasto «Scarica il modello») dai GGUF di mradermacher su Hugging Face,
+e controlla l'impronta SHA-256. Misurati contro l'originale il 13/12 (feature uguali su 50):
+
+| voce | file scaricato | GB | fedeltà |
+|---|---|---|---|
+| Qwen3-1.7B-Base | `Qwen3-1.7B-Base.f16.gguf` | 3,4 | materia oscura identica alla f32 |
+| Qwen3-8B-Base | `Qwen3-8B-Base.f16.gguf` | 16,4 | 99,7% |
+| Qwen3-8B-Base compresso | `Qwen3-8B-Base.Q8_0.gguf` | 8,7 | 98,7% (per PC con 16 GB) |
+| Qwen3-30B-A3B-Base | `Qwen3-30B-A3B-Base.Q4_K_M.gguf` | 18,6 | ~90%; le 10 più forti 99-100% |
+
+Se nella cartella c'è una versione convertita da noi (f32/bf16) la app usa quella.
+
+## Prova senza aprire finestre
+
+`Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S] [--testo "..."] [--feature F] [--modelli cartella] [--corpus nome]`
+la finestra sta fuori dallo schermo, fa l'azione della scheda N (1-4; 5 = scarica il modello e poi analizza; 6 = come scegliere lo strato dal menu: scarica il suo SAE se manca),
+si fotografa e si chiude; il testo dei riquadri finisce in `file.bmp.txt` (la foto a volte non ridisegna un riquadro).
+`SONDA_CICLI=avx2|base` forza i cicli dello SAE, `SONDA_LOG=file` registra la generazione.
+
+Per la scheda 4, `--corpus` accetta `esempi`, `web` o il nome di un corpus importato senza `.txt`.
+L'indice viene creato se manca. La prova seguente mostra la feature 825 nel campione web.
+
+```powershell
+.\dist\Sonda.exe --prova 4 --foto web.bmp --modello 0 --strato 14 --corpus web --feature 825
+```
+
+Per confrontare due indici dello stesso modello e strato usa lo script facoltativo da `c\`.
+Il confronto base richiede solo Python. Con `--tokenizer percorso\tokenizer.json --ipotesi file.csv`
+serve anche il pacchetto `tokenizers` e il tokenizer del modello. Il CSV propone token
+ricorrenti fra i picchi e lascia intatto `etichette.json`.
+
+```powershell
+$base = "$env:LOCALAPPDATA\Sonda\indici\Qwen3-1.7B-Base"
+python confronta_indici.py "${base}_L14.idx" "${base}_web_L14.idx"
+```
+
+## Comandi in alto
+
+Scegliere uno strato dal menu ne scarica subito lo SAE, se manca (se c'è già un download in corso, parte dopo).
+«Scarica tutti gli strati» prende gli SAE di tutti gli strati del modello scelto, mai il modello.
+Le schede sono una striscia disegnata a mano (`SondaSchede`): ogni scheda ha il suo colore
+(rosa, blu, arancio, verde) e la riga sotto prende il colore di quella aperta.

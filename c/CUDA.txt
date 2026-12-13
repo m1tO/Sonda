@@ -1,0 +1,14 @@
+Sonda per Windows x64
+
+Il modulo ggml-cuda.dll viene dalla release b12977 di llama.cpp.
+https://github.com/ggml-org/llama.cpp/releases/tag/b12977
+Per la licenza MIT si veda LICENSE-llama.cpp.txt.
+
+Le librerie NVIDIA CUDA Runtime e cuBLAS 12.4 sono componenti di NVIDIA Corporation.
+Tutti i diritti sui componenti NVIDIA sono dei rispettivi titolari.
+Si applicano le condizioni NVIDIA CUDA Toolkit riportate qui
+https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html
+
+Sonda non installa driver o strumenti di sviluppo. Le librerie nella cartella
+cuda sono private di questa applicazione. Per usare CUDA occorrono una GPU
+NVIDIA compatibile, il suo driver e il runtime Microsoft Visual C++ x64.

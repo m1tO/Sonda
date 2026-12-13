@@ -1,0 +1,6 @@
+Ho comprato il tonno al mercato del pesce
+Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.
+Domenica si vota per le elezioni comunali e molti non andranno alle urne.
+The pelican spread its wings and flew over the harbour at dawn.
+def somma(a, b): return a + b  # restituisce la somma
+Sono frustrato, non funziona niente e ho provato mille volte.

@@ -1,0 +1,385 @@
+#include "motore.h"
+
+#include "llama.h"
+#include "ggml.h"
+#include "ggml-backend.h"
+#include "gguf.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+#define N_CTX 2048
+
+// registro per le prove: si attiva con la variabile d'ambiente SONDA_LOG=percorso
+static void registra(const char *fmt, ...) {
+    const char *p = getenv("SONDA_LOG");
+    if (!p) return;
+    FILE *f = fopen(p, "a"); if (!f) return;
+    va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
+    fputc('\n', f); fclose(f);
+}
+
+typedef struct {
+    char nome[32];      // tensore da catturare ("l_out-14"); vuoto = nessuno
+    float *dati;
+    int n_embd, n_token, max_token;
+} Cattura;
+
+struct Motore {
+    struct llama_model *model;
+    struct llama_context *ctx;      // per leggere gli strati (col gancio)
+    struct llama_context *gen;      // per generare: senza gancio, cosi' llama.cpp va a piena velocita'
+    const struct llama_vocab *vocab;
+    int n_embd, n_strati, n_vocab;
+    char desc[128];
+    ggml_backend_dev_t dispositivi[2]; // la lista esplicita vuota forza la CPU
+    int blocchi_gpu;
+    char calcolo[256];
+    Cattura cat;
+};
+
+static bool gancio(struct ggml_tensor *t, bool ask, void *ud) {
+    Cattura *c = (Cattura *)ud;
+    if (!c->nome[0]) return false;
+    if (ask) return strcmp(t->name, c->nome) == 0;
+    if (strcmp(t->name, c->nome) != 0 || t->type != GGML_TYPE_F32 || !c->dati) return true;
+    int n = (int)t->ne[1];
+    if (c->n_token + n > c->max_token) n = c->max_token - c->n_token;
+    if (n > 0) {
+        ggml_backend_tensor_get(t, c->dati + (size_t)c->n_token * c->n_embd, 0, (size_t)n * c->n_embd * sizeof(float));
+        c->n_token += n;
+    }
+    // Preso lo strato che serve, gli strati sopra non servono: false = llama.cpp si ferma qui
+    // (con lo strato 14 di 28 il conto costa la meta'). SONDA_TUTTO=1 li calcola tutti, per le prove.
+    static int tutto = -1;
+    if (tutto < 0) tutto = getenv("SONDA_TUTTO") != NULL;
+    return tutto;
+}
+
+static void silenzio(enum ggml_log_level l, const char *s, void *u) {
+    (void)u;
+    if (l >= GGML_LOG_LEVEL_ERROR) OutputDebugStringA(s);
+}
+
+static int core_fisici(void) {
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
+    char *b = malloc(len);
+    int n = 0;
+    if (b && GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)b, &len)) {
+        for (DWORD o = 0; o < len;) {
+            PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX p = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(b + o);
+            n++; o += p->Size;
+        }
+    }
+    free(b);
+    return n > 0 ? n : 4;
+}
+
+static int solo_cpu(void) {
+    const char *v = getenv("SONDA_CUDA");
+    return v && !strcmp(v, "0");
+}
+
+static void carica_backend(void) {
+    wchar_t dir[MAX_PATH + 32];
+    DWORD len = GetModuleFileNameW(NULL, dir, MAX_PATH);
+    if (!len || len >= MAX_PATH) return;
+    wchar_t *sl = wcsrchr(dir, L'\\');
+    if (!sl) return;
+    *sl = 0;
+    char utf8[1200];
+    WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof utf8, NULL, NULL);
+    ggml_backend_load_all_from_path(utf8);
+    if (solo_cpu() || ggml_backend_reg_by_name("CUDA")) return;
+    // Evita di caricare centinaia di MB sui PC senza driver NVIDIA.
+    HMODULE driver = LoadLibraryExW(L"nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!driver) { registra("CUDA: driver NVIDIA assente"); return; }
+    wcscpy(sl, L"\\cuda\\ggml-cuda.dll");
+    HMODULE plugin = LoadLibraryExW(dir, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                   LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (plugin) {
+        wcscpy(sl, L"\\cuda");
+        WideCharToMultiByte(CP_UTF8, 0, dir, -1, utf8, sizeof utf8, NULL, NULL);
+        ggml_backend_load_all_from_path(utf8); // controlla l'ABI e conserva il proprio riferimento
+        FreeLibrary(plugin);
+    } else registra("CUDA: modulo non disponibile (Windows %lu)", GetLastError());
+    FreeLibrary(driver);
+}
+
+static ggml_backend_dev_t scegli_cuda(size_t *libera) {
+    *libera = 0;
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("CUDA");
+    if (!reg || solo_cpu()) return NULL;
+    ggml_backend_dev_t scelta = NULL;
+    for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); i++) {
+        ggml_backend_dev_t d = ggml_backend_reg_dev_get(reg, i);
+        size_t disponibile = 0, totale = 0;
+        ggml_backend_dev_memory(d, &disponibile, &totale);
+        registra("CUDA: %s, %zu MiB disponibili su %zu", ggml_backend_dev_description(d),
+                 disponibile >> 20, totale >> 20);
+        if (disponibile > *libera) { scelta = d; *libera = disponibile; }
+    }
+    return scelta;
+}
+
+// llama.cpp sposta prima gli ultimi blocchi, poi l'uscita. Legge solo i metadati GGUF.
+int motore_strati_gpu(const char *percorso, size_t libera) {
+    struct gguf_context *g = gguf_init_from_file(percorso, (struct gguf_init_params){.no_alloc = true});
+    if (!g) return 0;
+    size_t blocchi[128] = {0}, ingresso = 0, uscita = 0;
+    int n = 0;
+    for (int64_t i = 0; i < gguf_get_n_tensors(g); i++) {
+        const char *nome = gguf_get_tensor_name(g, i);
+        size_t byte = gguf_get_tensor_size(g, i);
+        int j;
+        if (sscanf(nome, "blk.%d.", &j) == 1 && j >= 0 && j < 128) {
+            blocchi[j] += byte;
+            if (j >= n) n = j + 1;
+        } else if (!strcmp(nome, "token_embd.weight")) ingresso = byte;
+        else if (!strcmp(nome, "output.weight")) uscita = byte;
+    }
+    gguf_free(g);
+    // Spazio per due contesti, cache, buffer ed encoder SAE (1 GiB sul modello a 36 strati).
+    size_t riserva = (size_t)(n == 36 ? 2560 : 1536) << 20;
+    if (!n || libera <= riserva) return 0;
+    size_t budget = libera - riserva;
+    int k = 0;
+    while (k < n && blocchi[n-1-k] <= budget) {
+        budget -= blocchi[n-1-k]; k++;
+    }
+    if (k == n && (uscita ? uscita : ingresso) <= budget) k++;
+    return k;
+}
+
+static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
+                      char *errore, int n_errore) {
+    Motore *m = calloc(1, sizeof *m);
+    if (!m) { snprintf(errore, n_errore, "Memoria insufficiente"); return NULL; }
+    m->dispositivi[0] = gpu;
+    m->blocchi_gpu = strati;
+    struct llama_model_params mp = llama_model_default_params();
+    mp.devices = m->dispositivi;
+    mp.n_gpu_layers = strati;
+    mp.split_mode = LLAMA_SPLIT_MODE_NONE;
+    mp.main_gpu = 0;
+    m->model = llama_model_load_from_file(percorso, mp);
+    if (!m->model) { snprintf(errore, n_errore, "Non riesco a caricare il modello:\n%s", percorso); free(m); return NULL; }
+    m->vocab = llama_model_get_vocab(m->model);
+    m->n_embd = llama_model_n_embd(m->model);
+    m->n_strati = llama_model_n_layer(m->model);
+    m->n_vocab = llama_vocab_n_tokens(m->vocab);
+    llama_model_desc(m->model, m->desc, sizeof m->desc);
+
+    struct llama_context_params cp = llama_context_default_params();
+    cp.offload_kqv = cp.op_offload = gpu != NULL;
+    cp.n_ctx = N_CTX; cp.n_batch = N_CTX; cp.n_ubatch = 512;
+    int core = core_fisici();
+    cp.n_threads = core; cp.n_threads_batch = core;
+    m->gen = llama_init_from_model(m->model, cp);
+    m->cat.n_embd = m->n_embd;
+    cp.cb_eval = gancio; cp.cb_eval_user_data = &m->cat;
+    cp.n_ctx = 1024; cp.n_batch = 1024;
+    if (m->gen) m->ctx = llama_init_from_model(m->model, cp);
+    if (!m->ctx || !m->gen) { snprintf(errore, n_errore, "Non riesco a creare il contesto"); motore_chiudi(m); return NULL; }
+    if (!gpu) snprintf(m->calcolo, sizeof m->calcolo, "CPU");
+    else if (strati > m->n_strati)
+        snprintf(m->calcolo, sizeof m->calcolo, "CUDA · %s", ggml_backend_dev_description(gpu));
+    else snprintf(m->calcolo, sizeof m->calcolo, "CUDA + CPU · %s · %d/%d strati su GPU",
+                  ggml_backend_dev_description(gpu), strati, m->n_strati);
+    return m;
+}
+
+Motore *motore_apri(const char *percorso, char *errore, int n_errore) {
+    static int iniz = 0;
+    if (!iniz) {
+        llama_log_set(silenzio, NULL);
+        carica_backend();
+        llama_backend_init();
+        iniz = 1;
+    }
+    if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        snprintf(errore, n_errore, "Manca il motore di calcolo (file ggml-cpu-*.dll accanto a Sonda.exe)");
+        return NULL;
+    }
+    size_t libera;
+    ggml_backend_dev_t gpu = scegli_cuda(&libera);
+    int strati = gpu ? motore_strati_gpu(percorso, libera) : 0;
+    Motore *m = NULL;
+    // Se la VRAM disponibile è cambiata, riprova con meno blocchi, poi solo CPU.
+    for (int i = 0; strati > 0 && i < 2; i++, strati /= 2) {
+        registra("CUDA: provo %d blocchi (uscita inclusa se possibile)", strati);
+        m = apri_su(percorso, gpu, strati, errore, n_errore);
+        if (m) break;
+        registra("CUDA: caricamento non riuscito: %s", errore);
+    }
+    if (!m) {
+        m = apri_su(percorso, NULL, 0, errore, n_errore);
+        if (m && gpu) snprintf(m->calcolo, sizeof m->calcolo, "CPU · CUDA non utilizzabile per questo modello");
+    }
+    if (m) { registra("Modello: %s", m->calcolo); if (n_errore) errore[0] = 0; }
+    return m;
+}
+
+const char *motore_calcolo(const Motore *m) { return m->calcolo; }
+int motore_blocchi_gpu(const Motore *m) { return m->blocchi_gpu; }
+ggml_backend_dev_t motore_gpu(const Motore *m) { return m->dispositivi[0]; }
+
+void motore_chiudi(Motore *m) {
+    if (!m) return;
+    if (m->ctx) llama_free(m->ctx);
+    if (m->gen) llama_free(m->gen);
+    llama_model_free(m->model);
+    free(m);
+}
+
+int motore_n_strati(const Motore *m) { return m->n_strati; }
+int motore_n_embd(const Motore *m) { return m->n_embd; }
+const char *motore_descrizione(const Motore *m) { return m->desc; }
+
+int motore_tokenizza(Motore *m, const char *testo, int32_t *tok, int max) {
+    int n = llama_tokenize(m->vocab, testo, (int)strlen(testo), tok, max, true, false);
+    if (n >= 0) return n;
+    // testo piu' lungo di max token: si tengono i primi max (prima il testo veniva perso tutto)
+    int32_t *t = malloc(sizeof(int32_t) * -n);
+    n = llama_tokenize(m->vocab, testo, (int)strlen(testo), t, -n, true, false);
+    if (n < 0) { free(t); return 0; }
+    if (n > max) n = max;
+    memcpy(tok, t, sizeof(int32_t) * n); free(t);
+    return n;
+}
+
+int motore_pezzo(Motore *m, int32_t tok, char *buf, int n) {
+    int k = llama_token_to_piece(m->vocab, tok, buf, n - 1, 0, false);
+    if (k < 0) k = 0;
+    buf[k] = 0;
+    return k;
+}
+
+static void pulisci(struct llama_context *c) { llama_memory_clear(llama_get_memory(c), true); }
+
+float *motore_leggi(Motore *m, const int32_t *tok, int n_tok, int strato) {
+    if (n_tok <= 0 || n_tok > 1024 || strato < 0 || strato >= m->n_strati) return NULL;
+    pulisci(m->ctx);
+    Cattura *c = &m->cat;
+    c->dati = calloc((size_t)n_tok * m->n_embd, sizeof(float));
+    c->n_token = 0; c->max_token = n_tok;
+    snprintf(c->nome, sizeof c->nome, "l_out-%d", strato);
+    int r = llama_decode(m->ctx, llama_batch_get_one((int32_t *)tok, n_tok));
+    c->nome[0] = 0;
+    float *out = c->dati; c->dati = NULL;
+    if (r != 0 || c->n_token != n_tok) { free(out); return NULL; }
+    return out;
+}
+
+// ---------------------------------------------------------------- generazione
+static uint32_t xorshift(uint32_t *s) { uint32_t x = *s; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return *s = x ? x : 1; }
+
+typedef struct { float p; int id; } Cand;
+static int per_p(const void *a, const void *b) { float x = ((const Cand *)a)->p, y = ((const Cand *)b)->p; return x < y ? 1 : x > y ? -1 : 0; }
+
+// Come Hugging Face: penalita' di ripetizione su tutti i token gia' visti (prompt compreso),
+// poi o la parola piu' probabile, o temperatura + top_p 0,95.
+static int32_t scegli(Motore *m, float *logit, const int32_t *visti, int n_visti, float temp, float pen, uint32_t *rng) {
+    if (pen != 1.0f) {
+        for (int i = 0; i < n_visti; i++) {
+            float *l = &logit[visti[i]];
+            if (*l > 1e30f || *l < -1e30f) continue;
+            *l = *l > 0 ? *l / pen : *l * pen;   // visti[] e' gia' senza doppioni
+        }
+    }
+    int best = 0;
+    for (int i = 1; i < m->n_vocab; i++) if (logit[i] > logit[best]) best = i;
+    if (temp <= 0) return best;
+    Cand *c = malloc(sizeof(Cand) * m->n_vocab);
+    double z = 0;
+    for (int i = 0; i < m->n_vocab; i++) { c[i].id = i; c[i].p = expf((logit[i] - logit[best]) / temp); z += c[i].p; }
+    for (int i = 0; i < m->n_vocab; i++) c[i].p /= (float)z;
+    qsort(c, m->n_vocab, sizeof(Cand), per_p);
+    double cum = 0; int n = 0;
+    while (n < m->n_vocab && cum < 0.95) cum += c[n++].p;
+    double r = (xorshift(rng) / 4294967296.0) * cum, a = 0;
+    int scelto = c[n - 1].id;
+    for (int i = 0; i < n; i++) { a += c[i].p; if (r < a) { scelto = c[i].id; break; } }
+    free(c);
+    return scelto;
+}
+
+// I pezzi dei token possono spezzare un carattere UTF-8 (succede col cinese):
+// si accumulano i byte e si manda fuori solo la parte completa.
+static int utf8_completo(const char *s, int n) {
+    int i = n;
+    while (i > 0 && i > n - 4 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) return 0;
+    unsigned char c = (unsigned char)s[i - 1];
+    int need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    return (n - (i - 1) >= need) ? n : i - 1;
+}
+
+int motore_genera(Motore *m, const char *prompt, int strato, const float *vettore,
+                  int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                  MotorePezzo su_pezzo, void *ud, volatile int *stop) {
+    int32_t *tok = malloc(sizeof(int32_t) * N_CTX);
+    int n = motore_tokenizza(m, prompt, tok, N_CTX - max_nuovi - 1);
+    if (n <= 0) { free(tok); return -1; }
+    pulisci(m->gen);
+    float *cv = NULL;
+    if (vettore && strato >= 1 && strato < m->n_strati) {
+        cv = calloc((size_t)m->n_embd * m->n_strati, sizeof(float));
+        memcpy(cv + (size_t)(strato - 1) * m->n_embd, vettore, sizeof(float) * m->n_embd);
+        llama_set_adapter_cvec(m->gen, cv, (size_t)m->n_embd * m->n_strati, m->n_embd, strato, strato);
+    } else {
+        llama_set_adapter_cvec(m->gen, NULL, 0, m->n_embd, 0, 0);
+    }
+    uint32_t rng = seme ? seme * 2654435761u : 0x9E3779B9u;
+    float *logit = malloc(sizeof(float) * m->n_vocab);
+    char acc[512]; int n_acc = 0;
+    int r = llama_decode(m->gen, llama_batch_get_one(tok, n));
+    registra("genera: strato %d vettore %s, prompt %d token, decode=%d, thread %lu", strato, cv ? "si" : "no", n, r, GetCurrentThreadId());
+    if (cv) { double q = 0; for (int i = 0; i < m->n_embd; i++) q += (double)vettore[i] * vettore[i]; registra("  lunghezza vettore %.4f primo %.6f", sqrt(q), vettore[0]); }
+    int prodotti = 0;
+    while (r == 0 && prodotti < max_nuovi && !(stop && *stop)) {
+        memcpy(logit, llama_get_logits_ith(m->gen, -1), sizeof(float) * m->n_vocab);
+        // penalita': ogni token visto una volta sola (come HF, che usa gather/scatter)
+        int32_t *unici = malloc(sizeof(int32_t) * n); int nu = 0;
+        for (int i = 0; i < n; i++) {
+            int dup = 0;
+            for (int j = 0; j < nu; j++) if (unici[j] == tok[i]) { dup = 1; break; }
+            if (!dup) unici[nu++] = tok[i];
+        }
+        int32_t t = scegli(m, logit, unici, nu, temperatura, penalita, &rng);
+        free(unici);
+        if (prodotti < 3) registra("  token %d: %d", prodotti, t);
+        if (llama_vocab_is_eog(m->vocab, t)) { registra("  fine (EOG) dopo %d", prodotti); break; }
+        tok[n++] = t; prodotti++;
+        char p[256]; int k = motore_pezzo(m, t, p, sizeof p);
+        if (n_acc + k < (int)sizeof acc) { memcpy(acc + n_acc, p, k); n_acc += k; }
+        int ok = utf8_completo(acc, n_acc);
+        if (ok > 0 && su_pezzo) {
+            char out[512]; memcpy(out, acc, ok); out[ok] = 0;
+            su_pezzo(out, ud);
+            memmove(acc, acc + ok, n_acc - ok); n_acc -= ok;
+        }
+        r = llama_decode(m->gen, llama_batch_get_one(&tok[n - 1], 1));
+    }
+    llama_set_adapter_cvec(m->gen, NULL, 0, m->n_embd, 0, 0);
+    free(cv); free(logit); free(tok);
+    return prodotti;
+}
+
+const char *motore_processore(void) {
+    static char b[256];
+    if (!b[0]) {
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU) { snprintf(b, sizeof b, "%s", ggml_backend_dev_description(d)); break; }
+        }
+        const char *si = llama_print_system_info();
+        snprintf(b + strlen(b), sizeof b - strlen(b), "%s", strstr(si, "AVX512 = 1") ? " · AVX-512" : strstr(si, "AVX2 = 1") ? " · AVX2" : strstr(si, "AVX = 1") ? " · AVX" : " · base");
+    }
+    return b;
+}

@@ -1,0 +1,2160 @@
+// Sonda: guardare dentro i modelli Qwen con gli sparse autoencoder di Qwen-Scope.
+// Finestra Windows in C puro. Il modello gira con llama.cpp (motore.c), lo SAE con sae.c.
+//
+// Quattro schede come app.py: Cosa si accende, Confronta, Steering, Esplora feature.
+// In alto: modello, strato, download degli SAE (anche tutti gli strati, in sottofondo).
+
+#define WIN32_LEAN_AND_MEAN
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <process.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "dati.h"
+#include "motore.h"
+#include "sae.h"
+#include "scarica.h"
+#include "corpus.h"
+
+// ------------------------------------------------------------------ catalogo
+typedef struct {
+    const char *nome;
+    const char *gguf[4];      // file cercati nella cartella modelli, in ordine
+    const char *repo;         // SAE su Hugging Face
+    int strati, k, strato_base;
+    double gb_strato;
+    const char *pref;         // prefisso delle etichette ("" = formato della app Python)
+    const char *dl_url;       // da dove scaricarlo (NULL = solo se c'e' gia')
+    const char *dl_file;
+    uint64_t dl_byte;
+    const char *dl_sha;       // impronta SHA-256 pubblicata, per controllare il file scaricato
+} Voce;
+
+#define MRAD "https://huggingface.co/mradermacher/"
+static const Voce CAT[] = {
+    {"Qwen3-1.7B-Base", {"Qwen3-1.7B-Base-f32.gguf", "Qwen3-1.7B-Base.f16.gguf"},
+     "Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50", 28, 50, 14, 0.537, "",
+     MRAD "Qwen3-1.7B-Base-GGUF/resolve/main/Qwen3-1.7B-Base.f16.gguf", "Qwen3-1.7B-Base.f16.gguf", 3447349376ull,
+     "5ada5af2a560bc048fab183284b3bd515cca90477d3c380d62968e740415669e"},
+    {"Qwen3-8B-Base", {"Qwen3-8B-Base-bf16.gguf", "Qwen3-8B-Base.f16.gguf"},
+     "Qwen/SAE-Res-Qwen3-8B-Base-W64K-L0_50", 36, 50, 18, 2.15, "Qwen3-8B-Base/",
+     MRAD "Qwen3-8B-Base-GGUF/resolve/main/Qwen3-8B-Base.f16.gguf", "Qwen3-8B-Base.f16.gguf", 16388044032ull,
+     "a873e7193654953a475d8a42cf85441ce8040246b3d9cf1c5932e1e18412346f"},
+    // per i PC con 16 GB di RAM: meta' peso, quasi la stessa lettura (misurato il 13/12)
+    {"Qwen3-8B-Base compresso", {"Qwen3-8B-Base.Q8_0.gguf"},
+     "Qwen/SAE-Res-Qwen3-8B-Base-W64K-L0_50", 36, 50, 18, 2.15, "Qwen3-8B-Base/",
+     MRAD "Qwen3-8B-Base-GGUF/resolve/main/Qwen3-8B-Base.Q8_0.gguf", "Qwen3-8B-Base.Q8_0.gguf", 8709518592ull,
+     "2b28cadaea98be2506e289e786b531bc0d7a8acf6026bab67eca78a5da2e8456"},
+    // compresso: le 10 feature piu' forti di ogni token restano le stesse nel 99-100% dei casi (misurato il 13/12)
+    {"Qwen3-30B-A3B-Base", {"Qwen3-30B-A3B-Base-Q4_K_M.gguf", "Qwen3-30B-A3B-Base.Q4_K_M.gguf", "Qwen3-30B-A3B-Base-Q5_K_M.gguf"},
+     "Qwen/SAE-Res-Qwen3-30B-A3B-Base-W32K-L0_50", 48, 50, 24, 0.537, "Qwen3-30B-A3B-Base/",
+     MRAD "Qwen3-30B-A3B-Base-GGUF/resolve/main/Qwen3-30B-A3B-Base.Q4_K_M.gguf", "Qwen3-30B-A3B-Base.Q4_K_M.gguf", 18556686336ull,
+     "9f993bc986dfe1fc93e7064fd4b6aba4dd45a57a0f881a9b3b28e254ca150228"},
+};
+#define N_CAT ((int)(sizeof CAT / sizeof CAT[0]))
+#define MAX_STRATI 64
+#define MAX_TOK 512
+#define PERCORSO 1024    // un percorso Windows in UTF-8
+
+// ------------------------------------------------------------------ messaggi
+enum {
+    WM_FINE_CARICA = WM_APP + 1, WM_FINE_ANALISI, WM_PEZZO, WM_FINE_GENERA, WM_STATO,
+    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO,
+};
+
+enum {
+    ID_MODELLO = 100, ID_SCARICA_MODELLO, ID_STRATO, ID_SCARICA, ID_SCARICA_TUTTI, ID_ANNULLA, ID_BARRA, ID_STATO, ID_TAB,
+    ID_TESTO = 200, ID_QUANTE, ID_ANALIZZA, ID_LISTA1, ID_CALORE, ID_ESEMPI1, ID_TITOLO1, ID_ESTENDI,
+    ID_GRUPPO_A = 300, ID_GRUPPO_B, ID_QUANTE2, ID_CONFRONTA, ID_LISTA2,
+    ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
+    ID_ORIG, ID_MOD, ID_INFO3,
+    ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
+    ID_CORPUS,
+};
+
+// ------------------------------------------------------------------ stato
+typedef enum { IN_ATTESA, IN_CARICA, SU_CPU, SU_GPU, MISTO } Dispositivo;
+
+typedef struct {
+    int n, k, strato, d_sae;
+    wchar_t **pezzi;
+    int *idx; float *val;      // n x k
+    double s_modello, s_sae, materia_oscura;
+} Analisi;
+
+typedef struct { int f, pos, conta; float picco; } RigaF;
+
+typedef struct { float v; int n; wchar_t **pezzi; int hit; } RigaEsempio;
+typedef struct { wchar_t titolo[512]; int n; RigaEsempio *r; int scroll; } Esempi;
+
+typedef struct { HWND h; int pagina; } Ctl;   // pagina -1 = sempre visibile
+
+static struct {
+    HINSTANCE ist;
+    HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato;
+    HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi;
+    HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
+    HWND prompt, modo_f, modo_ab, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
+    HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
+    HWND cb_corpus;
+    Ctl ctl[96]; int n_ctl;
+    HFONT font, font_b, font_mono, font_mono_b, font_titolo;
+    double S;                  // scala DPI
+    int pagina;
+
+    // percorsi (UTF-8)
+    char dir_dati[MAX_PATH], dir_modelli[MAX_PATH], dir_sae[MAX_PATH], dir_indici[MAX_PATH];
+    char file_etichette[MAX_PATH], file_corpus[MAX_PATH], file_ini[MAX_PATH];
+    char dir_corpus[MAX_PATH], corpus[768]; // nome senza .txt, vuoto per gli esempi
+
+    int modello, strato;       // ultima coppia salvata, finché non si sceglie un modello
+    int modello_scelto;        // all'avvio normale la tendina è vuota
+    int modello_caricato;      // -1 = nessuno
+    // Solo il thread della finestra scrive e disegna questi valori.
+    Dispositivo disp_modello, disp_sae;
+    int blocchi_gpu, strati_totali;
+    Motore *m;
+    CRITICAL_SECTION cs_m;     // protegge m mentre si apre/chiude
+    Sae sae; int sae_strato;   // SAE aperto (mappato), -1 = nessuno
+    float norma[MAX_STRATI];   // norma tipica del residual per strato (0 = da calcolare)
+
+    volatile LONG occupato;    // lavoro di calcolo in corso
+    volatile int ferma_lavoro;
+    volatile LONG scaricando;
+    volatile int ferma_download;
+
+    Analisi *an;
+    RigaF *righe1; int n_righe1, frase_intera;
+    int feat_sel, tok_sel, tok_sopra;
+    Esempi es1, es4;
+    Indice *ix; int ix_modello, ix_strato;
+    Etichette et;
+    RigaF *sugg_righe; int n_sugg;
+    int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature;
+} G;
+
+// ------------------------------------------------------------------ utilita'
+static wchar_t *W(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    wchar_t *w = malloc(sizeof(wchar_t) * (n ? n : 1));
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n ? n : 1);
+    if (!n) w[0] = 0;
+    return w;
+}
+static char *U8(const wchar_t *w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    char *s = malloc(n ? n : 1);
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n ? n : 1, NULL, NULL);
+    if (!n) s[0] = 0;
+    return s;
+}
+static wchar_t *testo_di(HWND h) {
+    int n = GetWindowTextLengthW(h);
+    wchar_t *w = malloc(sizeof(wchar_t) * (n + 1));
+    GetWindowTextW(h, w, n + 1);
+    return w;
+}
+static char *testo_u8(HWND h) { wchar_t *w = testo_di(h); char *s = U8(w); free(w); return s; }
+static double numero(HWND h, double def) {
+    wchar_t b[64]; GetWindowTextW(h, b, 64);
+    for (wchar_t *p = b; *p; p++) if (*p == L',') *p = L'.';
+    wchar_t *fine; double v = wcstod(b, &fine);
+    return fine == b ? def : v;
+}
+static void virgola(wchar_t *s) { for (; *s; s++) if (*s == L'.') *s = L','; }
+static int esiste(const char *percorso) {
+    wchar_t *w = W(percorso); DWORD a = GetFileAttributesW(w); free(w);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+static uint64_t dimensione(const char *percorso) {
+    wchar_t *w = W(percorso); WIN32_FILE_ATTRIBUTE_DATA fa; uint64_t r = 0;
+    if (GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) r = ((uint64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    free(w); return r;
+}
+static void crea_cartella(const char *p) {
+    char b[MAX_PATH]; snprintf(b, sizeof b, "%s", p);
+    for (char *c = b + 3; *c; c++) if (*c == '\\') { *c = 0; wchar_t *w = W(b); CreateDirectoryW(w, NULL); free(w); *c = '\\'; }
+    wchar_t *w = W(b); CreateDirectoryW(w, NULL); free(w);
+}
+static double adesso(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart / f.QuadPart; }
+static int px(double v) { return (int)lround(v * G.S); }
+
+static void stato(const wchar_t *fmt, ...) {
+    wchar_t b[1024]; va_list a; va_start(a, fmt); vswprintf(b, 1024, fmt, a); va_end(a);
+    SetWindowTextW(G.stato, b);
+}
+// dai thread di lavoro: il testo arriva alla finestra con un messaggio
+static void stato_da_thread(const wchar_t *fmt, ...) {
+    wchar_t *b = malloc(sizeof(wchar_t) * 1024); va_list a; va_start(a, fmt); vswprintf(b, 1024, fmt, a); va_end(a);
+    PostMessageW(G.win, WM_STATO, 0, (LPARAM)b);
+}
+
+// pezzo di un token in forma leggibile: a capo -> ↵, tab -> →
+static wchar_t *pezzo_w(Motore *m, int32_t t) {
+    char p[256]; motore_pezzo(m, t, p, sizeof p);
+    wchar_t *w = W(p);
+    int vuoto = 1;
+    for (wchar_t *c = w; *c; c++) { if (*c == L'\n') *c = 0x21B5; else if (*c == L'\t') *c = 0x2192; else if (*c == L'\r') *c = L' '; if (*c != L' ') vuoto = 0; }
+    if (vuoto) for (wchar_t *c = w; *c; c++) *c = 0x2423;   // ␣
+    return w;
+}
+
+// ------------------------------------------------------------------ percorsi
+static void percorso_sae(int mod, int strato, char *out, int n, int *trovato) {
+    const char *nome = strrchr(CAT[mod].repo, '/') + 1;
+    snprintf(out, n, "%s\\%s\\layer%d.sae.pt", G.dir_sae, nome, strato);
+    *trovato = esiste(out);
+    if (*trovato) return;
+    // gia' scaricato dalla app Python? cache di Hugging Face
+    char base[MAX_PATH];
+    const char *home = getenv("USERPROFILE");
+    snprintf(base, sizeof base, "%s\\.cache\\huggingface\\hub\\models--Qwen--%s\\snapshots", home ? home : "", nome);
+    char cerca[MAX_PATH]; snprintf(cerca, sizeof cerca, "%s\\*", base);
+    wchar_t *wc = W(cerca);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(wc, &fd);
+    free(wc);
+    if (h == INVALID_HANDLE_VALUE) { snprintf(out, n, "%s\\%s\\layer%d.sae.pt", G.dir_sae, nome, strato); return; }
+    do {
+        if (fd.cFileName[0] == L'.') continue;
+        char *d = U8(fd.cFileName);
+        char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s\\layer%d.sae.pt", base, d, strato);
+        free(d);
+        if (esiste(p)) { snprintf(out, n, "%s", p); *trovato = 1; break; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!*trovato) snprintf(out, n, "%s\\%s\\layer%d.sae.pt", G.dir_sae, nome, strato);
+}
+
+static int percorso_modello(int mod, char *out, int n) {
+    for (int i = 0; i < 4 && CAT[mod].gguf[i]; i++) {
+        snprintf(out, n, "%s\\%s", G.dir_modelli, CAT[mod].gguf[i]);
+        if (esiste(out)) return 1;
+    }
+    snprintf(out, n, "%s\\%s", G.dir_modelli, CAT[mod].gguf[0]);
+    return 0;
+}
+
+static void percorso_indice(int mod, int strato, char *out, int n) {
+    snprintf(out, n, "%s\\%s%s%s_L%d.idx", G.dir_indici, CAT[mod].nome,
+             *G.corpus ? "_" : "", G.corpus, strato);
+}
+
+static void percorso_corpus(const char *nome, char *out) {
+    if (*nome) snprintf(out, PERCORSO, "%s\\%s.txt", G.dir_corpus, nome);
+    else snprintf(out, PERCORSO, "%s", G.file_corpus);
+}
+
+static void chiave_etichetta(int mod, int strato, int f, char *out, int n) {
+    snprintf(out, n, "%sL%d/%d", CAT[mod].pref, strato, f);
+}
+static const char *etichetta_di(int strato, int f) {
+    char k[128]; chiave_etichetta(G.modello_caricato >= 0 ? G.modello_caricato : G.modello, strato, f, k, sizeof k);
+    return etichette_trova(&G.et, k);
+}
+
+// ------------------------------------------------------------------ configurazione
+static void ini_leggi(const wchar_t *chiave, const char *def, char *out, int n) {
+    wchar_t *wf = W(G.file_ini), *wd = W(def), b[MAX_PATH];
+    GetPrivateProfileStringW(L"sonda", chiave, wd, b, MAX_PATH, wf);
+    free(wf); free(wd);
+    char *s = U8(b); snprintf(out, n, "%s", s); free(s);
+}
+static void ini_scrivi(const wchar_t *chiave, const wchar_t *valore) {
+    wchar_t *wf = W(G.file_ini);
+    WritePrivateProfileStringW(L"sonda", chiave, valore, wf);
+    free(wf);
+}
+
+static void configura(void) {
+    const char *la = getenv("LOCALAPPDATA");
+    snprintf(G.dir_dati, MAX_PATH, "%s\\Sonda", la ? la : ".");
+    crea_cartella(G.dir_dati);
+    snprintf(G.file_ini, MAX_PATH, "%s\\sonda.ini", G.dir_dati);
+    char def[MAX_PATH], exe_dir[MAX_PATH];
+    wchar_t we[MAX_PATH]; GetModuleFileNameW(NULL, we, MAX_PATH);
+    char *e = U8(we); snprintf(exe_dir, MAX_PATH, "%s", e); free(e);
+    char *sl = strrchr(exe_dir, '\\'); if (sl) *sl = 0;
+
+    snprintf(def, MAX_PATH, "%s\\modelli", G.dir_dati);   ini_leggi(L"modelli", def, G.dir_modelli, MAX_PATH);
+    snprintf(def, MAX_PATH, "%s\\sae", G.dir_dati);       ini_leggi(L"sae", def, G.dir_sae, MAX_PATH);
+    snprintf(def, MAX_PATH, "%s\\indici", G.dir_dati);    ini_leggi(L"indici", def, G.dir_indici, MAX_PATH);
+    snprintf(def, MAX_PATH, "%s\\etichette.json", G.dir_dati); ini_leggi(L"etichette", def, G.file_etichette, MAX_PATH);
+    snprintf(def, MAX_PATH, "%s\\corpus.txt", exe_dir);   ini_leggi(L"corpus", def, G.file_corpus, MAX_PATH);
+    crea_cartella(G.dir_modelli); crea_cartella(G.dir_sae); crea_cartella(G.dir_indici);
+    snprintf(G.dir_corpus, MAX_PATH, "%s\\corpus", G.dir_dati);
+    crea_cartella(G.dir_corpus);
+    char b[32];
+    ini_leggi(L"modello", "0", b, sizeof b); G.modello = atoi(b);
+    if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0;
+    ini_leggi(L"strato", "-1", b, sizeof b); G.strato = atoi(b);
+    if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
+    etichette_carica(&G.et, G.file_etichette);
+}
+
+// ================================================================== lavori (thread)
+typedef void (*Lavoro)(void *);
+typedef struct { Lavoro f; void *arg; } Avvio;
+
+static unsigned __stdcall esegui(void *p) {
+    Avvio a = *(Avvio *)p; free(p);
+    a.f(a.arg);
+    PostMessageW(G.win, WM_STATO, 1, 0);   // sblocca i tasti dopo gli eventuali risultati
+    return 0;
+}
+static void aggiorna_tasti(void);
+static void lav_carica(void *arg);
+static void aggiorna_dispositivi(void);
+static int avvia(Lavoro f, void *arg) {
+    if (InterlockedCompareExchange(&G.occupato, 1, 0) != 0) { stato(L"Aspetta: sto ancora lavorando."); return 0; }
+    G.ferma_lavoro = 0;
+    Avvio *a = malloc(sizeof *a); a->f = f; a->arg = arg;
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, esegui, a, 0, NULL);
+    if (!h) {
+        free(a); InterlockedExchange(&G.occupato, 0);
+        stato(L"Non riesco ad avviare il lavoro."); return 0;
+    }
+    CloseHandle(h);
+    if (f == lav_carica) {
+        G.disp_modello = IN_CARICA;
+        G.disp_sae = IN_ATTESA;
+        aggiorna_dispositivi();
+    }
+    aggiorna_tasti();
+    return 1;
+}
+static void errore_da_thread(const wchar_t *fmt, ...) {
+    wchar_t *b = malloc(sizeof(wchar_t) * 1024); va_list a; va_start(a, fmt); vswprintf(b, 1024, fmt, a); va_end(a);
+    PostMessageW(G.win, WM_ERRORE, 0, (LPARAM)b);
+}
+
+// --- SAE dello strato (nel thread di lavoro)
+static int prepara_sae(int strato) {
+    if (G.sae_strato == strato) return 1;
+    PostMessageW(G.win, WM_SAE_CALCOLO, IN_CARICA, strato);
+    if (G.sae_strato >= 0) { sae_chiudi(&G.sae); G.sae_strato = -1; }
+    char p[MAX_PATH]; int ok;
+    percorso_sae(G.modello_caricato, strato, p, sizeof p, &ok);
+    if (!ok) { errore_da_thread(L"Lo SAE dello strato %d non c'è ancora: premi «Scarica strato».", strato); return 0; }
+    if (sae_apri(&G.sae, p)) { wchar_t *e = W(G.sae.errore); errore_da_thread(L"SAE dello strato %d: %ls", strato, e); free(e); return 0; }
+    if (G.sae.d_model != motore_n_embd(G.m)) {
+        errore_da_thread(L"Questo SAE è per vettori da %d numeri, il modello ne ha %d.", G.sae.d_model, motore_n_embd(G.m));
+        sae_chiudi(&G.sae); return 0;
+    }
+    sae_attiva_gpu(&G.sae, motore_gpu(G.m));
+    G.sae_strato = strato;
+    PostMessageW(G.win, WM_SAE_CALCOLO, G.sae.gpu ? SU_GPU : SU_CPU, strato);
+    return 1;
+}
+
+// Segnala subito il ritorno alla CPU, anche durante indici e confronti lunghi.
+static void codifica_sae(const float *h, int n, int k, int *idx, float *val) {
+    int era_gpu = G.sae.gpu != NULL;
+    sae_codifica_molti(&G.sae, h, n, k, idx, val, NULL);
+    if (era_gpu && !G.sae.gpu) PostMessageW(G.win, WM_SAE_CALCOLO, SU_CPU, G.sae_strato);
+}
+
+// --- norma tipica del residual (come lab.py: mediana, primo token escluso)
+static int per_float(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static float norma_tipica(int strato) {
+    if (G.norma[strato] > 0) return G.norma[strato];
+    const char *t = "Il pescatore torna al porto all'alba. The weather today is mild and the "
+                    "market opens at eight. def somma(a, b): return a + b";
+    int32_t tok[256]; int n = motore_tokenizza(G.m, t, tok, 256);
+    float *h = motore_leggi(G.m, tok, n, strato);
+    if (!h) return 1;
+    int D = motore_n_embd(G.m);
+    float *nn = malloc(sizeof(float) * n);
+    for (int i = 1; i < n; i++) { double s = 0; for (int d = 0; d < D; d++) s += (double)h[(size_t)i * D + d] * h[(size_t)i * D + d]; nn[i - 1] = (float)sqrt(s); }
+    qsort(nn, n - 1, sizeof(float), per_float);
+    int m = n - 1;
+    G.norma[strato] = m % 2 ? nn[m / 2] : nn[m / 2 - 1];   // torch.median: il valore piu' basso dei due centrali
+    free(nn); free(h);
+    return G.norma[strato];
+}
+
+// --- 0. carica modello
+static void lav_carica(void *arg) {
+    int mod = (int)(intptr_t)arg;
+    char p[MAX_PATH];
+    if (!percorso_modello(mod, p, sizeof p)) {
+        if (CAT[mod].dl_url) errore_da_thread(L"%hs non è ancora sul PC: premi «Scarica il modello» (%.1f GB).", CAT[mod].nome, CAT[mod].dl_byte / 1e9);
+        else { wchar_t *w = W(p); errore_da_thread(L"Manca il file del modello: %ls", w); free(w); }
+        PostMessageW(G.win, WM_FINE_CARICA, 0, -1); return;
+    }
+    MEMORYSTATUSEX ms = {sizeof ms}; GlobalMemoryStatusEx(&ms);
+    uint64_t serve = dimensione(p);
+    stato_da_thread(L"Carico %hs (%.1f GB; RAM libera %.1f GB)…", CAT[mod].nome, serve / 1e9, ms.ullAvailPhys / 1e9);
+    EnterCriticalSection(&G.cs_m);
+    if (G.sae_strato >= 0) { sae_chiudi(&G.sae); G.sae_strato = -1; }
+    if (G.m) { motore_chiudi(G.m); G.m = NULL; }
+    G.modello_caricato = -1;
+    LeaveCriticalSection(&G.cs_m);
+    double t0 = adesso();
+    char err[512];
+    Motore *m = motore_apri(p, err, sizeof err);
+    EnterCriticalSection(&G.cs_m);
+    G.m = m;
+    if (m) { G.modello_caricato = mod; memset(G.norma, 0, sizeof G.norma); }
+    LeaveCriticalSection(&G.cs_m);
+    if (!m) { wchar_t *w = W(err); errore_da_thread(L"%ls", w); free(w); PostMessageW(G.win, WM_FINE_CARICA, 0, -1); return; }
+    double s = adesso() - t0;
+    if (!motore_gpu(m) && serve > ms.ullAvailPhys)
+        stato_da_thread(L"%hs pronto (%.1f s). Attenzione: pesa %.1f GB e di RAM libera ce n'erano %.1f: sarà lento.",
+                        CAT[mod].nome, s, serve / 1e9, ms.ullAvailPhys / 1e9);
+    else {
+        wchar_t *w = W(motore_gpu(m) ? motore_calcolo(m) : motore_processore());
+        stato_da_thread(L"%hs pronto in %.1f s · %d strati · %d numeri per token · %ls", CAT[mod].nome, s,
+                        motore_n_strati(m), motore_n_embd(m), w);
+        free(w);
+    }
+    PostMessageW(G.win, WM_FINE_CARICA, 0, mod);
+}
+
+// --- 1. analizza
+typedef struct { char *testo; int strato; } ArgAnalisi;
+static void lav_analizza(void *p) {
+    ArgAnalisi *a = p;
+    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
+    if (!prepara_sae(a->strato)) goto fine;
+    int32_t tok[MAX_TOK];
+    int n = motore_tokenizza(G.m, a->testo, tok, MAX_TOK);
+    if (n <= 0) { errore_da_thread(L"Scrivi un testo."); goto fine; }
+    stato_da_thread(L"Leggo lo strato %d…", a->strato);
+    double t0 = adesso();
+    float *h = motore_leggi(G.m, tok, n, a->strato);
+    if (!h) { errore_da_thread(L"Lettura dello strato non riuscita."); goto fine; }
+    double t1 = adesso();
+    int k = CAT[G.modello_caricato].k, D = G.sae.d_model;
+    Analisi *an = calloc(1, sizeof *an);
+    an->n = n; an->k = k; an->strato = a->strato; an->d_sae = G.sae.d_sae;
+    an->idx = malloc(sizeof(int) * n * k); an->val = malloc(sizeof(float) * n * k);
+    codifica_sae(h, n, k, an->idx, an->val);
+    an->s_modello = t1 - t0; an->s_sae = adesso() - t1;
+    // materia oscura (come passo2: primo token escluso)
+    if (n > 1) {
+        float *ric = malloc(sizeof(float) * D);
+        double *media = calloc(D, sizeof(double)), err = 0, tot = 0;
+        for (int i = 1; i < n; i++) for (int d = 0; d < D; d++) media[d] += h[(size_t)i * D + d] / (n - 1);
+        for (int i = 1; i < n; i++) {
+            sae_ricostruisci(&G.sae, k, an->idx + i * k, an->val + i * k, ric);
+            for (int d = 0; d < D; d++) { double e = h[(size_t)i * D + d] - ric[d], q = h[(size_t)i * D + d] - media[d]; err += e * e; tot += q * q; }
+        }
+        an->materia_oscura = tot > 0 ? err / tot : 0;
+        free(ric); free(media);
+    }
+    an->pezzi = malloc(sizeof(wchar_t *) * n);
+    for (int i = 0; i < n; i++) an->pezzi[i] = pezzo_w(G.m, tok[i]);
+    free(h);
+    PostMessageW(G.win, WM_FINE_ANALISI, 0, (LPARAM)an);
+fine:
+    free(a->testo); free(a);
+}
+
+// --- 2. confronta
+typedef struct { char **a, **b; int na, nb, strato, quante; } ArgConfronto;
+typedef struct { int f; int lato; float diff, ma, mb; } RigaC;
+typedef struct { RigaC *r; int n; int strato; } Confronto;
+
+static float *medie_sae(char **frasi, int n, int strato) {
+    int F = G.sae.d_sae, k = CAT[G.modello_caricato].k;
+    float *m = calloc(F, sizeof(float)); long tot = 0;
+    for (int s = 0; s < n && !G.ferma_lavoro; s++) {
+        int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[s], tok, MAX_TOK);
+        if (nt < 2) continue;
+        float *h = motore_leggi(G.m, tok, nt, strato);
+        if (!h) continue;
+        int *I = malloc(sizeof(int) * nt * k); float *V = malloc(sizeof(float) * nt * k);
+        codifica_sae(h, nt, k, I, V);
+        for (int t = 1; t < nt; t++) for (int j = 0; j < k; j++) m[I[t * k + j]] += V[t * k + j];
+        tot += nt - 1;
+        free(I); free(V); free(h);
+    }
+    for (int f = 0; f < F; f++) m[f] /= tot ? tot : 1;
+    return m;
+}
+
+static void lav_confronta(void *p) {
+    ArgConfronto *a = p;
+    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
+    if (!prepara_sae(a->strato)) goto fine;
+    stato_da_thread(L"Confronto %d frasi contro %d allo strato %d…", a->na, a->nb, a->strato);
+    float *ma = medie_sae(a->a, a->na, a->strato), *mb = medie_sae(a->b, a->nb, a->strato);
+    int F = G.sae.d_sae;
+    Confronto *c = calloc(1, sizeof *c);
+    c->strato = a->strato;
+    c->r = malloc(sizeof(RigaC) * a->quante * 2);
+    for (int lato = 0; lato < 2; lato++) {
+        char *preso = calloc(F, 1);
+        for (int q = 0; q < a->quante; q++) {
+            int best = -1; float bv = 0;
+            for (int f = 0; f < F; f++) {
+                if (preso[f]) continue;
+                float d = lato == 0 ? ma[f] - mb[f] : mb[f] - ma[f];
+                if (best < 0 || d > bv) { best = f; bv = d; }
+            }
+            preso[best] = 1;
+            c->r[c->n++] = (RigaC){best, lato, bv, ma[best], mb[best]};
+        }
+        free(preso);
+    }
+    free(ma); free(mb);
+    PostMessageW(G.win, WM_FINE_CONFRONTO, 0, (LPARAM)c);
+fine:
+    for (int i = 0; i < a->na; i++) free(a->a[i]);
+    for (int i = 0; i < a->nb; i++) free(a->b[i]);
+    free(a->a); free(a->b); free(a);
+}
+
+// --- 3. steering
+typedef struct {
+    char *prompt; int strato, modo_ab, feature, max_tok; float forza, temp; uint32_t seme;
+    char **a, **b; int na, nb;
+} ArgGenera;
+typedef struct { int quale; } CtxPezzo;
+static void su_pezzo(const char *t, void *ud) {
+    CtxPezzo *c = ud;
+    wchar_t *w = W(t);
+    PostMessageW(G.win, WM_PEZZO, c->quale, (LPARAM)w);
+}
+static float *media_residual(char **frasi, int n, int strato) {
+    int D = motore_n_embd(G.m);
+    double *s = calloc(D, sizeof(double)); long tot = 0;
+    for (int i = 0; i < n; i++) {
+        int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[i], tok, MAX_TOK);
+        if (nt < 2) continue;
+        float *h = motore_leggi(G.m, tok, nt, strato);
+        if (!h) continue;
+        for (int t = 1; t < nt; t++) for (int d = 0; d < D; d++) s[d] += h[(size_t)t * D + d];
+        tot += nt - 1; free(h);
+    }
+    float *m = malloc(sizeof(float) * D);
+    for (int d = 0; d < D; d++) m[d] = (float)(s[d] / (tot ? tot : 1));
+    free(s);
+    return m;
+}
+static void lav_genera(void *p) {
+    ArgGenera *a = p;
+    float *v = NULL;
+    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
+    if (a->strato < 1) { errore_da_thread(L"Lo steering si può fare dallo strato 1 in su."); goto fine; }
+    int D = motore_n_embd(G.m);
+    stato_da_thread(L"Preparo il vettore…");
+    float nt = norma_tipica(a->strato);
+    v = malloc(sizeof(float) * D);
+    wchar_t cosa[512];
+    if (!a->modo_ab) {
+        if (!prepara_sae(a->strato)) goto fine;
+        if (a->feature < 0 || a->feature >= G.sae.d_sae) { errore_da_thread(L"La feature va da 0 a %d.", G.sae.d_sae - 1); goto fine; }
+        sae_direzione(&G.sae, a->feature, v);
+        const char *e = etichetta_di(a->strato, a->feature);
+        wchar_t *we = W(e ? e : "");
+        swprintf(cosa, 512, L"feature %d%ls%ls%ls", a->feature, e ? L" (" : L"", we, e ? L")" : L"");
+        free(we);
+    } else {
+        if (!a->na || !a->nb) { errore_da_thread(L"Per la differenza A−B servono frasi in tutti e due i gruppi (scheda Confronta)."); goto fine; }
+        float *ma = media_residual(a->a, a->na, a->strato), *mb = media_residual(a->b, a->nb, a->strato);
+        double n2 = 0;
+        for (int d = 0; d < D; d++) { v[d] = ma[d] - mb[d]; n2 += (double)v[d] * v[d]; }
+        for (int d = 0; d < D; d++) v[d] /= (float)sqrt(n2 > 0 ? n2 : 1);
+        free(ma); free(mb);
+        swprintf(cosa, 512, L"direzione A−B (%d contro %d frasi)", a->na, a->nb);
+    }
+    for (int d = 0; d < D; d++) v[d] *= a->forza * nt;
+    CtxPezzo c0 = {0}, c1 = {1};
+    stato_da_thread(L"Genero l'originale…");
+    double t0 = adesso();
+    int n0 = motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c0, &G.ferma_lavoro);
+    double t1 = adesso();
+    if (!G.ferma_lavoro) {
+        stato_da_thread(L"Genero con lo steering…");
+        motore_genera(G.m, a->prompt, a->strato, v, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
+    }
+    wchar_t *info = malloc(sizeof(wchar_t) * 1024), f1[32], f2[32];
+    swprintf(f1, 32, L"%+.2f", a->forza); virgola(f1);
+    swprintf(f2, 32, L"%.1f", n0 > 0 ? n0 / (t1 - t0) : 0.0); virgola(f2);
+    swprintf(info, 1024, L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo",
+             a->strato, cosa, f1, fabsf(a->forza) * nt, nt, f2);
+    PostMessageW(G.win, WM_FINE_GENERA, 0, (LPARAM)info);
+fine:
+    free(v); free(a->prompt);
+    for (int i = 0; i < a->na; i++) free(a->a[i]);
+    for (int i = 0; i < a->nb; i++) free(a->b[i]);
+    free(a->a); free(a->b); free(a);
+}
+
+// --- 4. indice
+static char **righe_di(const char *testo, int *n) {
+    char **r = NULL; *n = 0;
+    const char *p = testo;
+    while (*p) {
+        const char *e = p; while (*e && *e != '\n') e++;
+        const char *a = p, *b = e;
+        while (a < b && (*a == ' ' || *a == '\t' || *a == '\r')) a++;
+        while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\r')) b--;
+        if (b > a) {
+            r = realloc(r, sizeof(char *) * (*n + 1));
+            r[*n] = malloc(b - a + 1); memcpy(r[*n], a, b - a); r[*n][b - a] = 0; (*n)++;
+        }
+        p = *e ? e + 1 : e;
+    }
+    return r;
+}
+static int progresso_web(int fatti, int totale, const char *fonte, void *ud) {
+    (void)ud;
+    stato_da_thread(L"Scarico il corpus · %hs · %d/%d", fonte, fatti, totale);
+    return G.ferma_lavoro;
+}
+
+static int prepara_web(void) {
+    char file[PERCORSO], fonti[PERCORSO], err[512] = "";
+    percorso_corpus("web", file);
+    percorso_corpus("web.fonti", fonti);
+    if (esiste(file) && esiste(fonti)) return 1;
+    int r = corpus_scarica_web(file, fonti, progresso_web, NULL, err, sizeof err);
+    if (r == 1) { stato_da_thread(L"Download del corpus annullato."); return 0; }
+    if (r) {
+        wchar_t *e = W(err);
+        errore_da_thread(L"Download del corpus non riuscito · %ls", e);
+        free(e);
+        return 0;
+    }
+    return 1;
+}
+
+static void lav_web(void *arg) {
+    (void)arg;
+    if (prepara_web()) PostMessageW(G.win, WM_CORPUS, 0, (LPARAM)_strdup("web"));
+}
+
+// GetOpenFileName restituisce un percorso intero oppure la cartella
+// seguita dai nomi dei file, tutti separati da NUL.
+static void lav_importa(void *arg) {
+    wchar_t *buf = arg, *nomi = buf + wcslen(buf) + 1;
+    int multipli = *nomi != 0, n = 0;
+    if (!multipli) { nomi = buf; n = 1; }
+    else for (wchar_t *p = nomi; *p; p += wcslen(p) + 1) n++;
+    const wchar_t **file = calloc(n, sizeof *file);
+    wchar_t *p = nomi;
+    for (int i = 0; i < n; i++, p += wcslen(p) + 1) {
+        if (!multipli) file[i] = p;
+        else {
+            size_t len = wcslen(buf) + wcslen(p) + 2;
+            wchar_t *f = malloc(len * sizeof *f);
+            swprintf(f, len, L"%ls\\%ls", buf, p);
+            file[i] = f;
+        }
+    }
+    wchar_t base[96] = {0}, nome[144];
+    const wchar_t *inizio = wcsrchr(file[0], L'\\');
+    wcsncpy(base, inizio ? inizio + 1 : file[0], 80);
+    wchar_t *ext = wcsrchr(base, L'.');
+    if (ext && !_wcsicmp(ext, L".txt")) *ext = 0;
+    if (!*base) wcscpy(base, L"Testi");
+    char *id = NULL, dest[PERCORSO], err[512] = "";
+    for (int i = 1; ; i++) {
+        if (n > 1) swprintf(nome, 144, L"%ls + %d", base, n - 1);
+        else wcscpy(nome, base);
+        if (i > 1) swprintf(nome + wcslen(nome), 32, L" (%d)", i);
+        if (!_wcsicmp(nome,L"web") || !_wcsicmp(nome,L"web.fonti") || !_wcsicmp(nome,L"esempi")) continue;
+        id = U8(nome); percorso_corpus(id, dest);
+        if (!esiste(dest)) break;
+        free(id);
+    }
+    stato_da_thread(L"Importo %d file…", n);
+    if (corpus_importa(file, n, dest, &G.ferma_lavoro, err, sizeof err)) {
+        wchar_t *e = W(err); errore_da_thread(L"Importazione non riuscita · %ls", e); free(e); free(id);
+    } else PostMessageW(G.win, WM_CORPUS, 0, (LPARAM)id);
+    if (multipli) for (int i = 0; i < n; i++) free((void *)file[i]);
+    free(file); free(buf);
+}
+
+// Ogni testo passa da solo nel modello. Solo lo SAE lavora sui vettori
+// di più testi insieme, conservando per ciascuno la posizione originale.
+typedef struct {
+    int n, frase[MAX_TOK], pos[MAX_TOK];
+    float *h, *val;
+    int *idx;
+} Lotto;
+
+static void codifica_lotto(Indice *ix, Lotto *l, int k) {
+    codifica_sae(l->h, l->n, k, l->idx, l->val);
+    for (int i = 0; i < l->n; i++)
+        indice_aggiungi(ix, l->frase[i], l->pos[i], k, l->idx + i*k, l->val + i*k);
+    ix->n_token += l->n;
+    l->n = 0;
+}
+
+static void lav_indice(void *p) {
+    int strato = (int)(intptr_t)p;
+    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); return; }
+    if (!prepara_sae(strato)) return;
+    if (!strcmp(G.corpus, "web") && !prepara_web()) return;
+    char file[PERCORSO]; percorso_corpus(G.corpus, file);
+    char *c = leggi_file(file, NULL);
+    if (!c) { wchar_t *w = W(file); errore_da_thread(L"Manca il corpus: %ls", w); free(w); return; }
+    int n; char **frasi = *G.corpus ? corpus_pezzi(c, &n) : righe_di(c, &n);
+    free(c);
+    Indice *ix = indice_nuovo(G.sae.d_sae, n, frasi);
+    int k = CAT[G.modello_caricato].k, d = G.sae.d_model;
+    Lotto l = {0};
+    l.h = malloc(sizeof(float) * MAX_TOK * d);
+    l.idx = malloc(sizeof(int) * MAX_TOK * k);
+    l.val = malloc(sizeof(float) * MAX_TOK * k);
+    if (!l.h || !l.idx || !l.val) { errore_da_thread(L"Memoria insufficiente per l'indice."); goto fine; }
+    double t0 = adesso();
+    for (int s = 0; s < n && !G.ferma_lavoro; s++) {
+        int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[s], tok, MAX_TOK);
+        if (nt < 2) continue;
+        float *h = motore_leggi(G.m, tok, nt, strato);
+        if (!h) { errore_da_thread(L"Errore del modello sul testo %d. Indice non salvato.", s + 1); goto fine; }
+        for (int t = 1; t < nt; t++) {
+            memcpy(l.h + l.n*d, h + t*d, sizeof(float) * d);
+            l.frase[l.n] = s; l.pos[l.n++] = t;
+            if (l.n == MAX_TOK) codifica_lotto(ix, &l, k);
+        }
+        free(h);
+        double e = adesso() - t0;
+        stato_da_thread(L"Indice dello strato %d · testo %d di %d · mancano circa %.0f s", strato, s + 1, n, e / (s + 1) * (n - s - 1));
+    }
+    if (l.n && !G.ferma_lavoro) codifica_lotto(ix, &l, k);
+    if (G.ferma_lavoro) { stato_da_thread(L"Indice interrotto."); goto fine; }
+    if (!ix->n_token) { errore_da_thread(L"Servono testi con almeno due token."); goto fine; }
+    char pi[PERCORSO]; percorso_indice(G.modello_caricato, strato, pi, sizeof pi);
+    if (indice_salva(ix, pi)) { errore_da_thread(L"Impossibile salvare l'indice."); goto fine; }
+    PostMessageW(G.win, WM_FINE_INDICE, strato, (LPARAM)ix);
+    ix = NULL;
+fine:
+    free(l.h); free(l.idx); free(l.val); indice_libera(ix);
+}
+
+// ================================================================== download (thread a parte)
+typedef struct { int mod; int *strati; int n; int modello; } ArgDl;
+typedef struct { int mod, strato, i, n; } CtxDl;
+static int dl_progresso(uint64_t fatto, uint64_t tot, void *ud) {
+    CtxDl *c = ud;
+    int perm = tot ? (int)(fatto * 1000 / tot) : 0;
+    wchar_t *b = malloc(sizeof(wchar_t) * 256);
+    swprintf(b, 256, L"Scarico lo SAE dello strato %d (%d di %d): %.0f di %.0f MB", c->strato, c->i + 1, c->n, fatto / 1e6, tot / 1e6);
+    PostMessageW(G.win, WM_DL_PROGRESSO, perm, (LPARAM)b);
+    return G.ferma_download;
+}
+static int sha_progresso(uint64_t fatto, uint64_t tot, void *ud) {
+    (void)ud;
+    wchar_t *b = malloc(sizeof(wchar_t) * 256);
+    swprintf(b, 256, L"Controllo che il file sia integro (impronta SHA-256): %.0f%%", tot ? 100.0 * fatto / tot : 0.0);
+    PostMessageW(G.win, WM_DL_PROGRESSO, tot ? (int)(fatto * 1000 / tot) : 0, (LPARAM)b);
+    return G.ferma_download;
+}
+static int dl_mod_progresso(uint64_t fatto, uint64_t tot, void *ud) {
+    const Voce *v = ud;
+    int perm = tot ? (int)(fatto * 1000 / tot) : 0;
+    wchar_t *b = malloc(sizeof(wchar_t) * 256);
+    swprintf(b, 256, L"Scarico il modello %hs: %.2f di %.2f GB", v->nome, fatto / 1e9, tot / 1e9);
+    virgola(b);
+    PostMessageW(G.win, WM_DL_PROGRESSO, perm, (LPARAM)b);
+    return G.ferma_download;
+}
+static void scarica_modello(ArgDl *a) {
+    const Voce *v = &CAT[a->mod];
+    char dest[MAX_PATH], err[256], hex[65];
+    snprintf(dest, sizeof dest, "%s\\%s", G.dir_modelli, v->dl_file);
+    wchar_t *fine = malloc(sizeof(wchar_t) * 600);
+    int r = scarica_file(v->dl_url, dest, dl_mod_progresso, (void *)v, err, sizeof err);
+    if (r == 1) swprintf(fine, 600, L"Download del modello interrotto. Riprendendo, si riparte da dove era.");
+    else if (r < 0) { wchar_t *we = W(err); swprintf(fine, 600, L"Download del modello non riuscito: %ls", we); free(we); }
+    else {
+        int h = impronta_sha256(dest, hex, sha_progresso, NULL);
+        if (h == 1) { swprintf(fine, 600, L"Controllo interrotto: il file c'è, ma non è stato verificato."); r = 0; }
+        else if (h != 0 || strcmp(hex, v->dl_sha)) {
+            wchar_t *w = W(dest); DeleteFileW(w); free(w);
+            swprintf(fine, 600, L"Il file scaricato non è identico a quello pubblicato (impronta diversa): l'ho cancellato. Riprova.");
+            r = -1;
+        } else swprintf(fine, 600, L"%hs scaricato e controllato: identico a quello pubblicato.", v->nome);
+    }
+    InterlockedExchange(&G.scaricando, 0);
+    PostMessageW(G.win, WM_DL_FINE, r == 0 ? 2 : 0, (LPARAM)fine);
+    if (r == 0) PostMessageW(G.win, WM_DL_FINE, 3, a->mod);
+}
+static unsigned __stdcall lav_download(void *p) {
+    ArgDl *a = p;
+    if (a->modello) { scarica_modello(a); free(a->strati); free(a); return 0; }
+    const char *nome = strrchr(CAT[a->mod].repo, '/') + 1;
+    char dir[MAX_PATH]; snprintf(dir, sizeof dir, "%s\\%s", G.dir_sae, nome);
+    crea_cartella(dir);
+    int fatti = 0, errori = 0;
+    wchar_t *msg = NULL;
+    for (int i = 0; i < a->n && !G.ferma_download; i++) {
+        char dest[MAX_PATH], url[512], err[256]; int ok;
+        percorso_sae(a->mod, a->strati[i], dest, sizeof dest, &ok);
+        if (ok) continue;
+        snprintf(dest, sizeof dest, "%s\\layer%d.sae.pt", dir, a->strati[i]);
+        snprintf(url, sizeof url, "https://huggingface.co/%s/resolve/main/layer%d.sae.pt", CAT[a->mod].repo, a->strati[i]);
+        CtxDl c = {a->mod, a->strati[i], i, a->n};
+        int r = scarica_file(url, dest, dl_progresso, &c, err, sizeof err);
+        if (r == 0) { fatti++; PostMessageW(G.win, WM_DL_FINE, 1, 0); }
+        else if (r < 0) {
+            errori++;
+            free(msg); msg = malloc(sizeof(wchar_t) * 512);
+            wchar_t *we = W(err); swprintf(msg, 512, L"Strato %d: %ls", a->strati[i], we); free(we);
+        }
+    }
+    wchar_t *fine = malloc(sizeof(wchar_t) * 600);
+    if (G.ferma_download) swprintf(fine, 600, L"Download interrotto (%d strati completati). Riprendendo, si riparte da dove era.", fatti);
+    else if (errori) swprintf(fine, 600, L"Download: %d strati scaricati, %d non riusciti. %ls", fatti, errori, msg ? msg : L"");
+    else swprintf(fine, 600, L"Download completato: %d strati scaricati.", fatti);
+    free(msg);
+    free(a->strati); free(a);
+    InterlockedExchange(&G.scaricando, 0);
+    PostMessageW(G.win, WM_DL_FINE, 0, (LPARAM)fine);
+    return 0;
+}
+static int spazio_libero_gb(const char *dir, double *gb) {
+    wchar_t *w = W(dir); ULARGE_INTEGER l; int ok = GetDiskFreeSpaceExW(w, &l, NULL, NULL); free(w);
+    *gb = ok ? l.QuadPart / 1e9 : 0; return ok;
+}
+static void avvia_download_modello(void) {
+    const Voce *v = &CAT[G.modello];
+    char p[MAX_PATH];
+    if (percorso_modello(G.modello, p, sizeof p)) { stato(L"%hs è già sul PC.", v->nome); return; }
+    if (!v->dl_url) { stato(L"Questo modello non si scarica dalla app: va convertito a mano (vedi LEGGIMI)."); return; }
+    double libero; spazio_libero_gb(G.dir_modelli, &libero);
+    double gb = v->dl_byte / 1e9;
+    if (libero < gb + 1) { stato(L"Spazio insufficiente: servono %.1f GB, liberi %.1f GB.", gb + 1, libero); return; }
+    MEMORYSTATUSEX ms = {sizeof ms}; GlobalMemoryStatusEx(&ms);
+    double ram = ms.ullTotalPhys / 1e9;
+    wchar_t q[600];
+    swprintf(q, 600, L"Scaricare %hs?\n\nFile: %hs (%.1f GB) da Hugging Face.\nSpazio libero: %.0f GB.\nRAM del PC: %.0f GB%ls",
+             v->nome, v->dl_file, gb, libero, ram,
+             gb + 2 > ram ? L"\n\nAttenzione: il modello è più grande della RAM. Funzionerà, ma leggendo dal disco: sarà molto lento."
+             : gb + 6 > ram ? L"\n\nIl modello occupa quasi tutta la RAM: chiudi i programmi pesanti mentre lo usi." : L"");
+    virgola(q);
+    if (!G.prova && MessageBoxW(G.win, q, L"Scarica il modello", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(L"Sto già scaricando."); return; }
+    ArgDl *a = calloc(1, sizeof *a);
+    a->mod = G.modello; a->modello = 1; a->strati = NULL;
+    G.ferma_download = 0;
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, lav_download, a, 0, NULL);
+    if (h) CloseHandle(h);
+    aggiorna_tasti();
+}
+static void avvia_download(int tutti);
+// Strato scelto dal menu: se il suo SAE non c'e', parte subito il download (o appena finisce quello in corso).
+static int strato_in_coda = -1;
+static void scarica_se_manca(void) {
+    char p[MAX_PATH]; int ok; percorso_sae(G.modello, G.strato, p, sizeof p, &ok);
+    if (ok) { strato_in_coda = -1; return; }
+    if (G.scaricando) {
+        strato_in_coda = G.strato;
+        stato(L"Lo strato %d lo scarico appena finisce il download in corso.", G.strato);
+        return;
+    }
+    avvia_download(0);
+}
+static void avvia_download(int tutti) {
+    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(L"Sto già scaricando."); return; }
+    ArgDl *a = calloc(1, sizeof *a);
+    a->mod = G.modello;
+    a->strati = malloc(sizeof(int) * MAX_STRATI);
+    if (tutti) {
+        // prima quello scelto, poi gli altri in ordine
+        a->strati[a->n++] = G.strato;
+        for (int s = 0; s < CAT[G.modello].strati; s++) if (s != G.strato) a->strati[a->n++] = s;
+    } else a->strati[a->n++] = G.strato;
+    G.ferma_download = 0;
+    HANDLE h = (HANDLE)_beginthreadex(NULL, 0, lav_download, a, 0, NULL);
+    if (h) CloseHandle(h);
+    aggiorna_tasti();
+}
+
+// ================================================================== disegno: calore ed esempi
+#define ROSA RGB(255, 46, 110)
+static COLORREF mescola(COLORREF a, COLORREF b, double t) {
+    return RGB((int)(GetRValue(a) * (1 - t) + GetRValue(b) * t), (int)(GetGValue(a) * (1 - t) + GetGValue(b) * t),
+               (int)(GetBValue(a) * (1 - t) + GetBValue(b) * t));
+}
+static float valore_di(const Analisi *an, int t, int f) {
+    for (int j = 0; j < an->k; j++) if (an->idx[t * an->k + j] == f) return an->val[t * an->k + j];
+    return 0;
+}
+
+typedef struct { RECT r; } Scatola;
+static Scatola *scatole; static int n_scatole;
+
+// Dispone i token come parole su righe (va a capo quando non c'e' spazio).
+static void disponi_token(HDC dc, int larghezza, int top) {
+    free(scatole); scatole = NULL; n_scatole = 0;
+    if (!G.an) return;
+    scatole = malloc(sizeof(Scatola) * G.an->n); n_scatole = G.an->n;
+    SelectObject(dc, G.font_mono);
+    TEXTMETRICW tm; GetTextMetricsW(dc, &tm);
+    int x = px(8), y = top, h = tm.tmHeight + px(6);
+    for (int i = 0; i < G.an->n; i++) {
+        SIZE sz; const wchar_t *p = G.an->pezzi[i];
+        GetTextExtentPoint32W(dc, p, (int)wcslen(p), &sz);
+        int w = sz.cx + px(6);
+        if (x + w > larghezza - px(8) && x > px(8)) { x = px(8); y += h + px(4); }
+        SetRect(&scatole[i].r, x, y, x + w, y + h);
+        x += w + px(2);
+    }
+}
+
+static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps);
+        RECT rc; GetClientRect(h, &rc);
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
+        HGDIOBJ bitmap_precedente = SelectObject(dc, bm);
+        FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, G.font);
+        SetTextColor(dc, RGB(110, 110, 110));
+        wchar_t testa[512];
+        if (!G.an) swprintf(testa, 512, L"Scrivi una frase e premi «Analizza».");
+        else {
+            const char *e = etichetta_di(G.an->strato, G.feat_sel);
+            wchar_t *we = W(e ? e : "");
+            if (G.tok_sel >= 0) swprintf(testa, 512, L"Token «%ls» · Feature %d selezionata. Clicca di nuovo il token per tornare alla frase.", G.an->pezzi[G.tok_sel], G.feat_sel);
+            else swprintf(testa, 512, L"Clicca un token per vedere tutte le sue attivazioni. Il rosa indica l'intensità della feature %d%ls%ls.", G.feat_sel, e ? L" · " : L"", we);
+            free(we);
+        }
+        RECT rt = {px(8), px(4), rc.right - px(8), px(4) + px(20)};
+        DrawTextW(dc, testa, -1, &rt, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (G.an) {
+            disponi_token(dc, rc.right, px(28));
+            float m = 0;
+            for (int i = 1; i < G.an->n; i++) { float v = valore_di(G.an, i, G.feat_sel); if (v > m) m = v; }
+            if (m <= 0) m = 1;
+            for (int i = 0; i < G.an->n; i++) {
+                float v = valore_di(G.an, i, G.feat_sel);
+                double a = i == 0 ? 0 : fmin(1.0, fmax(0.0, v / m));
+                COLORREF fondo = i == 0 ? RGB(236, 236, 236) : mescola(RGB(246, 246, 248), ROSA, a);
+                HBRUSH br = CreateSolidBrush(fondo);
+                HPEN pen = CreatePen(PS_SOLID, i == G.tok_sel ? px(2) : 1, i == G.tok_sel ? RGB(20, 20, 20) : fondo);
+                HGDIOBJ br0 = SelectObject(dc, br), pen0 = SelectObject(dc, pen);
+                RECT r = scatole[i].r;
+                RoundRect(dc, r.left, r.top, r.right, r.bottom, px(6), px(6));
+                SelectObject(dc, br0); SelectObject(dc, pen0);
+                DeleteObject(br); DeleteObject(pen);
+                SelectObject(dc, a > 0.55 ? G.font_mono_b : G.font_mono);
+                SetTextColor(dc, i == 0 ? RGB(150, 150, 150) : a > 0.55 ? RGB(255, 255, 255) : RGB(30, 30, 30));
+                DrawTextW(dc, G.an->pezzi[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            if (G.tok_sopra >= 0 && G.tok_sopra < G.an->n) {
+                wchar_t b[256], v[32];
+                swprintf(v, 32, L"%.2f", valore_di(G.an, G.tok_sopra, G.feat_sel)); virgola(v);
+                if (G.tok_sopra == 0) swprintf(b, 256, L"«%ls» primo token: pozzo dell'attenzione, escluso", G.an->pezzi[0]);
+                else swprintf(b, 256, L"«%ls» → %ls", G.an->pezzi[G.tok_sopra], v);
+                SelectObject(dc, G.font_b); SetTextColor(dc, ROSA);
+                RECT rb = {px(8), rc.bottom - px(22), rc.right - px(8), rc.bottom - px(2)};
+                DrawTextW(dc, b, -1, &rb, DT_RIGHT | DT_SINGLELINE);
+            }
+        }
+        BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, bitmap_precedente);
+        DeleteObject(bm); DeleteDC(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEMOVE: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), t = -1;
+        for (int i = 0; i < n_scatole; i++) if (x >= scatole[i].r.left && x < scatole[i].r.right && y >= scatole[i].r.top && y < scatole[i].r.bottom) t = i;
+        if (t != G.tok_sopra) { G.tok_sopra = t; InvalidateRect(h, NULL, FALSE); }
+        TRACKMOUSEEVENT te = {sizeof te, TME_LEAVE, h, 0}; TrackMouseEvent(&te);
+        return 0;
+    }
+    case WM_MOUSELEAVE: G.tok_sopra = -1; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_LBUTTONDOWN: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        for (int i = 1; i < n_scatole; i++)
+            if (x >= scatole[i].r.left && x < scatole[i].r.right && y >= scatole[i].r.top && y < scatole[i].r.bottom) {
+                PostMessageW(G.win, WM_COMMAND, MAKEWPARAM(ID_CALORE, 0), i);
+                return 0;
+            }
+        return 0;
+    }
+    case WM_SIZE: InvalidateRect(h, NULL, FALSE); return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void esempi_libera(Esempi *e) {
+    for (int i = 0; i < e->n; i++) { for (int j = 0; j < e->r[i].n; j++) free(e->r[i].pezzi[j]); free(e->r[i].pezzi); }
+    free(e->r); e->r = NULL; e->n = 0; e->scroll = 0;
+}
+
+static LRESULT CALLBACK proc_esempi(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    Esempi *e = (Esempi *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps);
+        RECT rc; GetClientRect(h, &rc);
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
+        SelectObject(dc, bm);
+        FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
+        SetBkMode(dc, TRANSPARENT);
+        if (e) {
+            SelectObject(dc, G.font); SetTextColor(dc, RGB(90, 90, 90));
+            RECT rt = {px(8), px(4), rc.right - px(8), px(44)};
+            DrawTextW(dc, e->titolo, -1, &rt, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, G.font_mono);
+            TEXTMETRICW tm; GetTextMetricsW(dc, &tm);
+            int rh = tm.tmHeight + px(10), y = px(48) - e->scroll * rh;
+            for (int i = 0; i < e->n; i++, y += rh) {
+                if (y + rh < px(48)) continue;
+                if (y > rc.bottom) break;
+                RigaEsempio *r = &e->r[i];
+                HPEN pen = CreatePen(PS_SOLID, 1, RGB(232, 232, 236)); SelectObject(dc, pen);
+                MoveToEx(dc, 0, y + rh - 1, NULL); LineTo(dc, rc.right, y + rh - 1); DeleteObject(pen);
+                wchar_t v[32]; swprintf(v, 32, L"%.1f", r->v); virgola(v);
+                SelectObject(dc, G.font_mono_b); SetTextColor(dc, ROSA);
+                RECT rv = {px(8), y, px(64), y + rh}; DrawTextW(dc, v, -1, &rv, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                int x = px(66), primo = r->hit, spazio = rc.right - x - px(130);
+                // Nei testi lunghi lascia sempre spazio al token evidenziato.
+                while (primo > 0) {
+                    SIZE sz; const wchar_t *s = r->pezzi[primo - 1];
+                    GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
+                    if ((spazio -= sz.cx + px(4)) < 0) break;
+                    primo--;
+                }
+                for (int j = primo; j < r->n && x < rc.right; j++) {
+                    SIZE sz; GetTextExtentPoint32W(dc, r->pezzi[j], (int)wcslen(r->pezzi[j]), &sz);
+                    RECT rp = {x, y + px(3), x + sz.cx + px(4), y + rh - px(3)};
+                    if (j == r->hit) {
+                        HBRUSH br = CreateSolidBrush(ROSA); HPEN p2 = CreatePen(PS_SOLID, 1, ROSA);
+                        SelectObject(dc, br); SelectObject(dc, p2);
+                        RoundRect(dc, rp.left, rp.top, rp.right, rp.bottom, px(5), px(5));
+                        DeleteObject(br); DeleteObject(p2);
+                        SelectObject(dc, G.font_mono_b); SetTextColor(dc, RGB(255, 255, 255));
+                    } else { SelectObject(dc, G.font_mono); SetTextColor(dc, RGB(40, 40, 40)); }
+                    DrawTextW(dc, r->pezzi[j], -1, &rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    x = rp.right;
+                }
+            }
+        }
+        BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+        DeleteObject(bm); DeleteDC(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEWHEEL:
+        if (e) {
+            int d = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -2 : 2;
+            e->scroll += d;
+            if (e->scroll > e->n - 3) e->scroll = e->n - 3;
+            if (e->scroll < 0) e->scroll = 0;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    case WM_SIZE: InvalidateRect(h, NULL, FALSE); return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+// Riempie un pannello esempi con le occorrenze piu' forti della feature f (dall'indice).
+static void carica_indice_se_serve(int strato) {
+    if (G.modello_caricato < 0 || G.modello != G.modello_caricato) {
+        indice_libera(G.ix); G.ix = NULL; return;
+    }
+    if (G.ix && G.ix_modello == G.modello_caricato && G.ix_strato == strato) return;
+    indice_libera(G.ix); G.ix = NULL;
+    char p[PERCORSO]; percorso_indice(G.modello_caricato, strato, p, sizeof p);
+    G.ix = indice_carica(p);
+    G.ix_modello = G.modello_caricato; G.ix_strato = strato;
+}
+static void riempi_esempi(Esempi *e, HWND pannello, int strato, int f, int quanti) {
+    esempi_libera(e);
+    carica_indice_se_serve(strato);
+    const char *et = etichetta_di(strato, f);
+    wchar_t *we = W(et ? et : "");
+    if (!G.ix) {
+        swprintf(e->titolo, 512, L"Feature %d%ls%.180ls · l'indice dello strato %d non c'è ancora (scheda «Esplora feature» → «Costruisci indice»).",
+                 f, et ? L" · " : L"", we, strato);
+    } else if (f < 0 || f >= G.ix->d_sae) {
+        swprintf(e->titolo, 512, L"La feature va da 0 a %d.", G.ix->d_sae - 1);
+    } else {
+        int c = G.ix->conteggi[f];
+        swprintf(e->titolo, 512, L"Feature %d%ls%.180ls · strato %d · attivazioni su %d token · corpus di %d %ls%ls",
+                 f, et ? L" · " : L"", we, strato, c, G.ix->n_frasi, G.ix->n_frasi == 1 ? L"testo" : L"testi",
+                 c ? L"" : L". Prova un altro corpus o strato.");
+        Occorrenza *o = G.ix->occ + (size_t)f * INDICE_TOP;
+        EnterCriticalSection(&G.cs_m);
+        if (G.m) {
+            e->r = calloc(INDICE_TOP, sizeof(RigaEsempio));
+            for (int i = 0; i < INDICE_TOP && i < quanti && o[i].v > 0; i++) {
+                int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, G.ix->frasi[o[i].frase], tok, MAX_TOK);
+                int p = o[i].pos; if (p >= nt) continue;
+                int lo = p - 14 < 1 ? 1 : p - 14, hi = p + 8 < nt ? p + 8 : nt;
+                RigaEsempio *r = &e->r[e->n++];
+                r->v = o[i].v; r->n = hi - lo; r->hit = p - lo;
+                r->pezzi = malloc(sizeof(wchar_t *) * r->n);
+                for (int j = lo; j < hi; j++) r->pezzi[j - lo] = pezzo_w(G.m, tok[j]);
+            }
+        }
+        LeaveCriticalSection(&G.cs_m);
+    }
+    free(we);
+    InvalidateRect(pannello, NULL, FALSE);
+}
+
+// ================================================================== liste
+static void lv_colonne(HWND lv, const wchar_t **titoli, const int *larg, int n) {
+    for (int i = 0; i < n; i++) {
+        LVCOLUMNW c = {LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM | LVCF_FMT};
+        c.pszText = (wchar_t *)titoli[i]; c.cx = px(larg[i]); c.iSubItem = i;
+        c.fmt = (i == 0 || larg[i] < 0) ? LVCFMT_LEFT : LVCFMT_LEFT;
+        SendMessageW(lv, LVM_INSERTCOLUMNW, i, (LPARAM)&c);
+    }
+    SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
+}
+static void lv_riga(HWND lv, int riga, LPARAM dato, int n, ...) {
+    va_list a; va_start(a, n);
+    for (int i = 0; i < n; i++) {
+        const wchar_t *t = va_arg(a, const wchar_t *);
+        LVITEMW it = {LVIF_TEXT}; it.iItem = riga; it.iSubItem = i; it.pszText = (wchar_t *)t;
+        if (i == 0) { it.mask |= LVIF_PARAM; it.lParam = dato; SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it); }
+        else SendMessageW(lv, LVM_SETITEMTEXTW, riga, (LPARAM)&it);
+    }
+    va_end(a);
+}
+static void aggiorna_etichette_tutte(void) {
+    SendMessageW(G.tutte, LVM_DELETEALLITEMS, 0, 0);
+    int mod = G.modello_caricato >= 0 ? G.modello_caricato : G.modello;
+    const char *pref = CAT[mod].pref;
+    int r = 0;
+    for (int i = 0; i < G.et.n; i++) {
+        const char *k = G.et.chiavi[i];
+        if (*pref) { if (strncmp(k, pref, strlen(pref))) continue; k += strlen(pref); }
+        else if (k[0] != 'L') continue;
+        int s, f; if (sscanf(k, "L%d/%d", &s, &f) != 2) continue;
+        wchar_t a[16], b[16]; swprintf(a, 16, L"%d", s); swprintf(b, 16, L"%d", f);
+        wchar_t *v = W(G.et.valori[i]);
+        lv_riga(G.tutte, r++, MAKELPARAM(f, s), 3, a, b, v);
+        free(v);
+    }
+}
+
+// Calcola una volta sola il riepilogo, indipendentemente dal numero di righe mostrate.
+static void riepilogo_frase(Analisi *an) {
+    free(G.righe1); G.n_righe1 = 0;
+    G.righe1 = malloc(sizeof(RigaF) * (an->n * an->k + 1));
+    int inizio = an->n > 1 ? 1 : 0;
+    for (int t = inizio; t < an->n; t++)
+        for (int j = 0; j < an->k; j++) {
+            int f = an->idx[t * an->k + j]; float v = an->val[t * an->k + j];
+            if (v <= 0) continue;
+            int q = 0; while (q < G.n_righe1 && G.righe1[q].f != f) q++;
+            if (q == G.n_righe1) G.righe1[G.n_righe1++] = (RigaF){f, t, 0, v};
+            G.righe1[q].conta++;
+            if (v > G.righe1[q].picco) { G.righe1[q].picco = v; G.righe1[q].pos = t; }
+        }
+    // ordina per picco
+    for (int i = 1; i < G.n_righe1; i++) { RigaF x = G.righe1[i]; int j = i; while (j > 0 && G.righe1[j - 1].picco < x.picco) { G.righe1[j] = G.righe1[j - 1]; j--; } G.righe1[j] = x; }
+}
+
+static void riempi_lista1(int seleziona) {
+    Analisi *an = G.an;
+    if (!an) return;
+    int limite = GetDlgItemInt(G.win, ID_QUANTE, NULL, FALSE);
+    if (limite <= 0) limite = 50;
+    int token = G.tok_sel, righe = G.n_righe1, scelta = 0;
+    wchar_t titolo[256], pulsante[48];
+    if (token >= 0) {
+        righe = 0;
+        while (righe < an->k && an->val[token * an->k + righe] > 0) righe++;
+        swprintf(titolo, 256, L"Token «%ls» · %d attivazioni, dalla più forte", an->pezzi[token], righe);
+        wcscpy(pulsante, L"Torna alla frase");
+    } else {
+        if (!G.frase_intera && righe > limite) righe = limite;
+        swprintf(titolo, 256, L"Frase · %d di %d feature attive, ordinate per picco", righe, G.n_righe1);
+        if (G.frase_intera) swprintf(pulsante, 48, L"Prime %d", limite);
+        else wcscpy(pulsante, L"Mostra tutte");
+    }
+    SetWindowTextW(G.titolo1, titolo);
+    SetWindowTextW(G.estendi, pulsante);
+    EnableWindow(G.estendi, token >= 0 || G.frase_intera || righe < G.n_righe1);
+    EnableWindow(G.quante, token < 0 && !G.frase_intera);
+    SendMessageW(G.lista1, LVM_DELETEALLITEMS, 0, 0);
+    for (int i = 0; i < righe; i++) {
+        RigaF singola, *r;
+        if (token >= 0) {
+            int j = token * an->k + i;
+            singola = (RigaF){an->idx[j], token, 0, an->val[j]};
+            for (int t = an->n > 1 ? 1 : 0; t < an->n; t++) singola.conta += valore_di(an, t, singola.f) > 0;
+            r = &singola;
+        } else r = &G.righe1[i];
+        if (r->f == G.feat_sel) scelta = i;
+        wchar_t a[16], b[32], c[16]; swprintf(a, 16, L"%d", r->f); swprintf(b, 32, L"%.2f", r->picco); virgola(b); swprintf(c, 16, L"%d", r->conta);
+        const char *e = etichetta_di(an->strato, r->f); wchar_t *we = W(e ? e : "");
+        lv_riga(G.lista1, i, r->f, 5, a, b, an->pezzi[r->pos], c, we);
+        free(we);
+    }
+    if (seleziona && righe) {
+        ListView_SetItemState(G.lista1, scelta, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(G.lista1, scelta, FALSE);
+    }
+    InvalidateRect(G.calore, NULL, FALSE);
+}
+
+static void scegli_feature(int f) {
+    G.feat_sel = f;
+    wchar_t b[16]; swprintf(b, 16, L"%d", f);
+    SetWindowTextW(G.feat3, b); SetWindowTextW(G.feat4, b);
+    InvalidateRect(G.calore, NULL, FALSE);
+    if (G.an) riempi_esempi(&G.es1, G.esempi1, G.an->strato, f, 12);
+}
+
+// ================================================================== schede colorate
+// Una striscia disegnata a mano: ogni scheda ha il suo colore, quella aperta e' piena,
+// e sotto corre una riga dello stesso colore per far capire in che scheda si e'.
+static const wchar_t *NOMI_SCHEDE[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature"};
+static const COLORREF COLORI_SCHEDE[] = {RGB(255, 46, 110), RGB(0, 122, 255), RGB(255, 140, 0), RGB(0, 175, 110)};
+static RECT rett_schede[4];
+static int scheda_sopra = -1;
+static void mostra_pagina(int p);
+
+// Il riquadro ha uno spazio riservato sulla destra della striscia delle schede.
+static wchar_t testo_modello[80], testo_sae[48];
+static void aggiorna_dispositivi(void) {
+    static const wchar_t *nomi[] = {L"In attesa", L"Caricamento…", L"CPU (processore)", L"GPU (CUDA)", L"CPU + GPU"};
+    if (G.disp_modello == MISTO)
+        swprintf(testo_modello, 80, L"CPU + GPU  ·  %d/%d strati su GPU", G.blocchi_gpu, G.strati_totali);
+    else wcscpy(testo_modello, nomi[G.disp_modello]);
+    wcscpy(testo_sae, nomi[G.disp_sae]);
+    wchar_t testo[180];
+    swprintf(testo, 180, L"Modello · %ls   |   SAE · %ls", testo_modello, testo_sae);
+    SetWindowTextW(G.tab, testo);
+    InvalidateRect(G.tab, NULL, FALSE);
+
+    wchar_t titolo[512] = L"Sonda · dentro i modelli Qwen";
+    if (G.disp_modello >= SU_CPU) {
+        wchar_t *tipo = W(motore_calcolo(G.m));
+        swprintf(titolo, 512, L"Sonda · %ls%ls", tipo,
+                 G.disp_sae == SU_GPU ? L" · SAE su CUDA" : G.disp_sae == SU_CPU ? L" · SAE su CPU" : L"");
+        free(tipo);
+    }
+    SetWindowTextW(G.win, titolo);
+}
+
+// Legge il motore solo a caricamento terminato, mai durante WM_PAINT.
+static void sincronizza_dispositivi(void) {
+    G.disp_modello = G.disp_sae = IN_ATTESA;
+    if (G.m && G.modello == G.modello_caricato) {
+        G.blocchi_gpu = motore_blocchi_gpu(G.m);
+        G.strati_totali = motore_n_strati(G.m);
+        G.disp_modello = !G.blocchi_gpu ? SU_CPU : G.blocchi_gpu > G.strati_totali ? SU_GPU : MISTO;
+        if (G.sae_strato == G.strato) G.disp_sae = G.sae.gpu ? SU_GPU : SU_CPU;
+    }
+    aggiorna_dispositivi();
+}
+
+static void disegna_dispositivo(HDC dc, RECT r, const wchar_t *nome, const wchar_t *valore, Dispositivo tipo) {
+    static const COLORREF colori[] = {
+        RGB(80, 93, 110), RGB(149, 83, 6), RGB(19, 83, 166), RGB(0, 112, 71), RGB(106, 57, 175)
+    };
+    COLORREF c = colori[tipo];
+    int salvataggio = SaveDC(dc);
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, mescola(c, RGB(255,255,255), 0.91));
+    SetDCPenColor(dc, mescola(c, RGB(255,255,255), 0.57));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, px(10), px(10));
+    r.left += px(12);
+    int y = (r.top + r.bottom) / 2;
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, c);
+    Ellipse(dc, r.left, y-px(4), r.left+px(9), y+px(5));
+    r.left += px(17);
+    SelectObject(dc, G.font);
+    SetTextColor(dc, RGB(44,55,70));
+    DrawTextW(dc, nome, -1, &r, DT_VCENTER | DT_SINGLELINE);
+    SIZE sz; GetTextExtentPoint32W(dc, nome, (int)wcslen(nome), &sz);
+    r.left += sz.cx + px(10);
+    r.right -= px(8);
+    SelectObject(dc, G.font_titolo);
+    SetTextColor(dc, c);
+    DrawTextW(dc, valore, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RestoreDC(dc, salvataggio);
+}
+
+static void calcola_schede(HWND h, HDC dc) {
+    SelectObject(dc, G.font_b);
+    int x = 0;
+    RECT rc; GetClientRect(h, &rc);
+    for (int i = 0; i < 4; i++) {
+        SIZE sz; GetTextExtentPoint32W(dc, NOMI_SCHEDE[i], (int)wcslen(NOMI_SCHEDE[i]), &sz);
+        int w = sz.cx + px(36);
+        SetRect(&rett_schede[i], x, 0, x + w, rc.bottom - px(3));
+        x += w + px(6);
+    }
+}
+static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps);
+        RECT rc; GetClientRect(h, &rc);
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
+        HGDIOBJ vecchia = SelectObject(dc, bm);
+        FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
+        calcola_schede(h, dc);
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        for (int i = 0; i < 4; i++) {
+            COLORREF c = COLORI_SCHEDE[i];
+            int attiva = i == G.pagina, sopra = i == scheda_sopra && !attiva;
+            HBRUSH b = CreateSolidBrush(attiva ? c : mescola(c, RGB(255, 255, 255), sopra ? 0.72 : 0.86));
+            HGDIOBJ vecchio = SelectObject(dc, b);
+            RECT r = rett_schede[i];
+            // angoli arrotondati in alto, dritti in basso (attaccati alla riga)
+            RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + px(8), px(12), px(12));
+            SelectObject(dc, vecchio);
+            DeleteObject(b);
+            SetTextColor(dc, attiva ? RGB(255, 255, 255) : mescola(c, RGB(0, 0, 0), 0.35));
+            DrawTextW(dc, NOMI_SCHEDE[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        RECT sae = {rc.right - px(208), 0, rc.right, rc.bottom - px(6)};
+        RECT modello = {sae.left - px(G.disp_modello == MISTO ? 356 : 242), 0, sae.left - px(6), sae.bottom};
+        disegna_dispositivo(dc, modello, L"Modello", testo_modello, G.disp_modello);
+        disegna_dispositivo(dc, sae, L"SAE", testo_sae, G.disp_sae);
+        RECT riga = {0, rc.bottom - px(3), rc.right, rc.bottom};
+        HBRUSH br = CreateSolidBrush(COLORI_SCHEDE[G.pagina]); FillRect(dc, &riga, br); DeleteObject(br);
+        BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, vecchia);
+        DeleteObject(bm); DeleteDC(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)}; int s = -1;
+        for (int i = 0; i < 4; i++) if (PtInRect(&rett_schede[i], p)) s = i;
+        if (s != scheda_sopra) { scheda_sopra = s; InvalidateRect(h, NULL, FALSE); }
+        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
+        return 0;
+    }
+    case WM_MOUSELEAVE: scheda_sopra = -1; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, (LPCWSTR)(scheda_sopra >= 0 ? IDC_HAND : IDC_ARROW))); return TRUE;
+    case WM_LBUTTONDOWN: {
+        POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        for (int i = 0; i < 4; i++) if (PtInRect(&rett_schede[i], p) && i != G.pagina) { mostra_pagina(i); InvalidateRect(h, NULL, FALSE); }
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+// ================================================================== finestra
+static void riempi_strati(void) {
+    SendMessageW(G.cb_strato, CB_RESETCONTENT, 0, 0);
+    if (!G.modello_scelto) return;
+    const Voce *v = &CAT[G.modello];
+    for (int s = 0; s < v->strati; s++) {
+        char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok);
+        wchar_t b[96];
+        if (ok) swprintf(b, 96, L"Strato %d · pronto", s);
+        else if (v->gb_strato < 1) swprintf(b, 96, L"Strato %d · da scaricare (%.0f MB)", s, v->gb_strato * 1000);
+        else { swprintf(b, 96, L"Strato %d · da scaricare (%.2f GB)", s, v->gb_strato); virgola(b); }
+        SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b);
+    }
+    SendMessageW(G.cb_strato, CB_SETCURSEL, G.strato, 0);
+}
+static void riempi_modelli(void) {
+    SendMessageW(G.cb_modello, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < N_CAT; i++) {
+        char p[MAX_PATH]; int ok = percorso_modello(i, p, sizeof p);
+        wchar_t b[160];
+        if (ok) { swprintf(b, 160, L"%hs · %.1f GB", CAT[i].nome, dimensione(p) / 1e9); virgola(b); }
+        else if (CAT[i].dl_url) { swprintf(b, 160, L"%hs · da scaricare (%.1f GB)", CAT[i].nome, CAT[i].dl_byte / 1e9); virgola(b); }
+        else swprintf(b, 160, L"%hs · manca il file", CAT[i].nome);
+        SendMessageW(G.cb_modello, CB_ADDSTRING, 0, (LPARAM)b);
+    }
+    SendMessageW(G.cb_modello, CB_SETCURSEL, G.modello_scelto ? G.modello : -1, 0);
+}
+
+static void disponi(void);
+static void aggiorna_tasti(void) {
+    int occ = G.occupato != 0, dl = G.scaricando != 0;
+    int pronto = G.modello_scelto && !occ && G.m && G.modello == G.modello_caricato;
+    EnableWindow(G.analizza, pronto); EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
+    EnableWindow(G.indice_bt, pronto); EnableWindow(G.ferma, occ); EnableWindow(G.cb_modello, !occ);
+    EnableWindow(G.cb_corpus, !occ && !dl);
+    EnableWindow(G.suggerisci, pronto); EnableWindow(G.mostra, pronto);
+    EnableWindow(G.cb_strato, G.modello_scelto && !occ); EnableWindow(G.tutte, pronto);
+    EnableWindow(G.salva, pronto); EnableWindow(G.etichetta, pronto);
+    EnableWindow(G.bt_tutti, G.modello_scelto && !dl); EnableWindow(G.bt_annulla, dl);
+    { char p[MAX_PATH]; EnableWindow(G.bt_modello, G.modello_scelto && !occ && !dl && CAT[G.modello].dl_url && !percorso_modello(G.modello, p, sizeof p)); }
+    ShowWindow(G.barra, dl ? SW_SHOW : SW_HIDE);
+    disponi();
+}
+
+static HWND crea(const wchar_t *cls, const wchar_t *t, DWORD stile, DWORD ex, int id, int pagina) {
+    HWND h = CreateWindowExW(ex, cls, t, WS_CHILD | stile, 0, 0, 10, 10, G.win, (HMENU)(intptr_t)id, G.ist, NULL);
+    G.ctl[G.n_ctl++] = (Ctl){h, pagina};
+    return h;
+}
+static HWND etichetta_statica(const wchar_t *t, int pagina) { return crea(L"STATIC", t, SS_LEFT | SS_CENTERIMAGE, 0, -1, pagina); }
+
+static HWND lbl_quante, lbl_a, lbl_b, lbl_q2, lbl_prompt, lbl_forza, lbl_ntok, lbl_temp, lbl_seme, lbl_orig, lbl_mod,
+            lbl_feat4, lbl_et, lbl_sugg, lbl_tutte, lbl_modello, lbl_strato, lbl_corpus;
+
+static void crea_font(void) {
+    if (G.font) { DeleteObject(G.font); DeleteObject(G.font_b); DeleteObject(G.font_mono); DeleteObject(G.font_mono_b); DeleteObject(G.font_titolo); }
+    int h = -px(13);
+    G.font = CreateFontW(h, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    G.font_b = CreateFontW(h, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    G.font_titolo = CreateFontW(-px(14), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    G.font_mono = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
+    G.font_mono_b = CreateFontW(-px(14), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
+    for (int i = 0; i < G.n_ctl; i++) SendMessageW(G.ctl[i].h, WM_SETFONT, (WPARAM)G.font, TRUE);
+    SendMessageW(G.tab, WM_SETFONT, (WPARAM)G.font, TRUE);
+    SendMessageW(G.testo, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
+    SendMessageW(G.prompt, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
+    SendMessageW(G.orig, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
+    SendMessageW(G.mod, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
+    SendMessageW(G.titolo1, WM_SETFONT, (WPARAM)G.font_b, TRUE);
+}
+
+static const wchar_t *ESEMPIO_A =
+    L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\n"
+    L"Che nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\n"
+    L"Ugh, it crashed again for the third time today.";
+static const wchar_t *ESEMPIO_B =
+    L"Sono tranquillo, funziona tutto.\r\nHo provato una volta ed e' andato subito, perfetto.\r\n"
+    L"Che bello, la stampante ha stampato al primo colpo.\r\nI'm calm, everything works and I'm happy with it.\r\n"
+    L"It ran smoothly again for the third time today.";
+
+static void crea_controlli(void) {
+    G.tab = CreateWindowExW(0, L"SondaSchede", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, G.win, (HMENU)ID_TAB, G.ist, NULL);
+
+    lbl_modello = etichetta_statica(L"Modello", -1);
+    G.cb_modello = crea(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_MODELLO, -1);
+    SendMessageW(G.cb_modello, CB_SETCUEBANNER, 0, (LPARAM)L"Scegli un modello…");
+    lbl_strato = etichetta_statica(L"Strato", -1);
+    G.cb_strato = crea(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_STRATO, -1);
+    G.bt_modello = crea(L"BUTTON", L"Scarica il modello", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_MODELLO, -1);
+    G.bt_tutti = crea(L"BUTTON", L"Scarica tutti gli strati", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_TUTTI, -1);
+    G.bt_annulla = crea(L"BUTTON", L"Annulla", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ANNULLA, -1);
+    G.barra = crea(PROGRESS_CLASSW, L"", 0, 0, ID_BARRA, -1);
+    SendMessageW(G.barra, PBM_SETRANGE32, 0, 1000);
+    G.stato = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_STATO, -1);
+
+    // 1. cosa si accende
+    G.testo = crea(L"EDIT", L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.",
+                   ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TESTO, 0);
+    lbl_quante = etichetta_statica(L"Max feature", 0);
+    G.quante = crea(L"EDIT", L"50", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE, 0);
+    SendMessageW(G.quante, EM_SETLIMITTEXT, 5, 0);
+    G.analizza = crea(L"BUTTON", L"Analizza", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, ID_ANALIZZA, 0);
+    G.calore = crea(L"SondaCalore", L"", 0, WS_EX_CLIENTEDGE, ID_CALORE, 0);
+    G.titolo1 = crea(L"STATIC", L"Feature più forti nella frase", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_TITOLO1, 0);
+    G.estendi = crea(L"BUTTON", L"Mostra tutte", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ESTENDI, 0);
+    EnableWindow(G.estendi, FALSE);
+    G.lista1 = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_LISTA1, 0);
+    G.esempi1 = crea(L"SondaEsempi", L"", 0, WS_EX_CLIENTEDGE, ID_ESEMPI1, 0);
+    SetWindowLongPtrW(G.esempi1, GWLP_USERDATA, (LONG_PTR)&G.es1);
+    { const wchar_t *t[] = {L"feature", L"picco", L"sul token", L"token accesi", L"etichetta"}; int l[] = {70, 60, 90, 90, 260}; lv_colonne(G.lista1, t, l, 5); }
+
+    // 2. confronta
+    lbl_a = etichetta_statica(L"Gruppo A (una frase per riga)", 1);
+    lbl_b = etichetta_statica(L"Gruppo B", 1);
+    G.gruppo_a = crea(L"EDIT", ESEMPIO_A, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_A, 1);
+    G.gruppo_b = crea(L"EDIT", ESEMPIO_B, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_B, 1);
+    lbl_q2 = etichetta_statica(L"Quante per lato", 1);
+    G.quante2 = crea(L"EDIT", L"10", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE2, 1);
+    G.confronta = crea(L"BUTTON", L"Confronta", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_CONFRONTA, 1);
+    G.lista2 = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_LISTA2, 1);
+    { const wchar_t *t[] = {L"feature", L"lato", L"differenza", L"media A", L"media B", L"etichetta"}; int l[] = {70, 80, 80, 70, 70, 300}; lv_colonne(G.lista2, t, l, 6); }
+
+    // 3. steering
+    lbl_prompt = etichetta_statica(L"Prompt", 2);
+    G.prompt = crea(L"EDIT", L"Oggi in pescheria ho visto", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_PROMPT, 2);
+    G.modo_f = crea(L"BUTTON", L"Feature dello SAE", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_MODO_F, 2);
+    G.feat3 = crea(L"EDIT", L"1790", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT3, 2);
+    G.modo_ab = crea(L"BUTTON", L"Differenza A−B (scheda Confronta)", BS_AUTORADIOBUTTON, 0, ID_MODO_AB, 2);
+    SendMessageW(G.modo_f, BM_SETCHECK, BST_CHECKED, 0);
+    lbl_forza = etichetta_statica(L"Forza (× lunghezza tipica)", 2);
+    G.forza = crea(L"EDIT", L"0,3", WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
+    lbl_ntok = etichetta_statica(L"Token", 2);
+    G.ntok = crea(L"EDIT", L"40", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_NTOK, 2);
+    lbl_temp = etichetta_statica(L"Temperatura", 2);
+    G.temp = crea(L"EDIT", L"0", WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_TEMP, 2);
+    lbl_seme = etichetta_statica(L"Seme", 2);
+    G.seme = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_SEME, 2);
+    G.genera = crea(L"BUTTON", L"Genera", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_GENERA, 2);
+    G.ferma = crea(L"BUTTON", L"Ferma", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_FERMA, -1);
+    G.info3 = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_INFO3, 2);
+    lbl_orig = etichetta_statica(L"Originale", 2);
+    lbl_mod = etichetta_statica(L"Con steering", 2);
+    G.orig = crea(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, ID_ORIG, 2);
+    G.mod = crea(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, ID_MOD, 2);
+
+    // 4. esplora
+    lbl_corpus = etichetta_statica(L"Corpus", 3);
+    G.cb_corpus = crea(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_CORPUS, 3);
+    G.indice_bt = crea(L"BUTTON", L"Costruisci indice", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_INDICE, 3);
+    G.suggerisci = crea(L"BUTTON", L"Suggerisci feature", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SUGGERISCI, 3);
+    lbl_feat4 = etichetta_statica(L"Feature", 3);
+    G.feat4 = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT4, 3);
+    G.mostra = crea(L"BUTTON", L"Mostra esempi", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_MOSTRA, 3);
+    G.esempi4 = crea(L"SondaEsempi", L"", 0, WS_EX_CLIENTEDGE, ID_ESEMPI4, 3);
+    SetWindowLongPtrW(G.esempi4, GWLP_USERDATA, (LONG_PTR)&G.es4);
+    lbl_et = etichetta_statica(L"La tua etichetta per questa feature", 3);
+    G.etichetta = crea(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_ETICHETTA, 3);
+    G.salva = crea(L"BUTTON", L"Salva etichetta", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SALVA, 3);
+    lbl_sugg = etichetta_statica(L"Feature selettive", 3);
+    G.sugg = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_SUGG, 3);
+    { const wchar_t *t[] = {L"feature", L"token accesi", L"picco", L"etichetta"}; int l[] = {70, 85, 60, 200}; lv_colonne(G.sugg, t, l, 4); }
+    lbl_tutte = etichetta_statica(L"Etichette salvate per questo modello", 3);
+    G.tutte = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TUTTE, 3);
+    { const wchar_t *t[] = {L"strato", L"feature", L"etichetta"}; int l[] = {55, 70, 300}; lv_colonne(G.tutte, t, l, 3); }
+}
+
+static void metti(HWND h, int x, int y, int w, int hh) { SetWindowPos(h, NULL, x, y, w < 0 ? 0 : w, hh < 0 ? 0 : hh, SWP_NOZORDER | SWP_NOACTIVATE); }
+
+static void disponi(void) {
+    RECT rc; GetClientRect(G.win, &rc);
+    int W_ = rc.right, H_ = rc.bottom, m = px(10), rh = px(26), y = m;
+    // barra in alto
+    int x = m;
+    metti(lbl_modello, x, y, px(52), rh); x += px(54);
+    metti(G.cb_modello, x, y, px(300), px(300)); x += px(304);
+    metti(G.bt_modello, x, y, px(128), rh); x += px(140);
+    metti(lbl_strato, x, y, px(40), rh); x += px(42);
+    metti(G.cb_strato, x, y, px(250), px(400)); x += px(254);
+    metti(G.bt_tutti, x, y, px(160), rh); x += px(164);
+    metti(G.bt_annulla, x, y, px(70), rh);
+    metti(G.ferma, W_ - m - px(70), y, px(70), rh);
+    y += rh + px(6);
+    int xb = G.scaricando ? px(170) : 0;
+    metti(G.barra, m, y + px(4), px(160), px(12));
+    metti(G.stato, m + xb, y, W_ - 2 * m - xb, px(20));
+    if (G.scaricando) {} // la barra si sovrappone solo al posto libero in alto
+    y += px(24);
+    int ht = px(34);
+    metti(G.tab, m, y, W_ - 2 * m, ht);
+    int L = m, T = y + ht + px(8), R = W_ - m, B = H_ - m, Wd = R - L;
+
+    // 1
+    int dx = px(150);
+    metti(G.testo, L, T, Wd - dx - px(8), px(56));
+    metti(lbl_quante, R - dx, T, px(95), rh); metti(G.quante, R - px(50), T, px(50), rh);
+    metti(G.analizza, R - dx, T + px(30), dx, rh);
+    int yc = T + px(64);
+    metti(G.calore, L, yc, Wd, px(104));
+    int yl = yc + px(112);
+    int wl = (int)(Wd * 0.5);
+    metti(G.titolo1, L, yl, wl - px(136), rh);
+    metti(G.estendi, L + wl - px(128), yl, px(128), rh);
+    metti(G.lista1, L, yl + rh + px(4), wl, B - yl - rh - px(4));
+    metti(G.esempi1, L + wl + px(8), yl, Wd - wl - px(8), B - yl);
+
+    // 2
+    int hg = (B - T) * 2 / 5, wg = (Wd - px(8)) / 2;
+    if (hg > px(150)) hg = px(150);
+    metti(lbl_a, L, T, wg, px(20)); metti(lbl_b, L + wg + px(8), T, wg, px(20));
+    metti(G.gruppo_a, L, T + px(22), wg, hg); metti(G.gruppo_b, L + wg + px(8), T + px(22), wg, hg);
+    int y2 = T + px(22) + hg + px(8);
+    metti(lbl_q2, L, y2, px(100), rh); metti(G.quante2, L + px(102), y2, px(50), rh); metti(G.confronta, L + px(162), y2, px(120), rh);
+    metti(G.lista2, L, y2 + rh + px(8), Wd, B - y2 - rh - px(8));
+
+    // 3
+    metti(lbl_prompt, L, T, px(60), px(20));
+    metti(G.prompt, L, T + px(22), Wd, px(48));
+    int y3 = T + px(78);
+    x = L;
+    metti(G.modo_f, x, y3, px(130), rh); x += px(132);
+    metti(G.feat3, x, y3, px(70), rh); x += px(84);
+    metti(G.modo_ab, x, y3, px(240), rh);
+    y3 += rh + px(8); x = L;
+    metti(lbl_forza, x, y3, px(160), rh); x += px(162); metti(G.forza, x, y3, px(60), rh); x += px(74);
+    metti(lbl_ntok, x, y3, px(40), rh); x += px(42); metti(G.ntok, x, y3, px(50), rh); x += px(64);
+    metti(lbl_temp, x, y3, px(80), rh); x += px(82); metti(G.temp, x, y3, px(50), rh); x += px(64);
+    metti(lbl_seme, x, y3, px(38), rh); x += px(40); metti(G.seme, x, y3, px(60), rh); x += px(74);
+    metti(G.genera, x, y3, px(120), rh);
+    y3 += rh + px(8);
+    metti(G.info3, L, y3, Wd, px(22));
+    y3 += px(26);
+    metti(lbl_orig, L, y3, wg, px(20)); metti(lbl_mod, L + wg + px(8), y3, wg, px(20));
+    metti(G.orig, L, y3 + px(22), wg, B - y3 - px(22)); metti(G.mod, L + wg + px(8), y3 + px(22), wg, B - y3 - px(22));
+
+    // 4
+    x = L;
+    metti(lbl_corpus, x, T, px(50), rh); x += px(52);
+    metti(G.cb_corpus, x, T, px(300), px(350)); x += px(312);
+    metti(G.indice_bt, x, T, px(140), rh); x += px(148);
+    metti(G.suggerisci, x, T, px(140), rh); x += px(160);
+    metti(lbl_feat4, x, T, px(50), rh); x += px(52);
+    metti(G.feat4, x, T, px(70), rh); x += px(78);
+    metti(G.mostra, x, T, px(120), rh);
+    int y4 = T + rh + px(8), we = (int)(Wd * 0.58), xr = L + we + px(8), wr = Wd - we - px(8);
+    metti(G.esempi4, L, y4, we, B - y4);
+    metti(lbl_et, xr, y4, wr, px(20));
+    metti(G.etichetta, xr, y4 + px(22), wr - px(128), rh); metti(G.salva, R - px(120), y4 + px(22), px(120), rh);
+    int ys = y4 + px(22) + rh + px(8), hs = (B - ys - px(44)) / 2;
+    metti(lbl_sugg, xr, ys, wr, px(20)); metti(G.sugg, xr, ys + px(22), wr, hs);
+    metti(lbl_tutte, xr, ys + px(22) + hs + px(6), wr, px(20)); metti(G.tutte, xr, ys + px(44) + hs + px(6), wr, B - (ys + px(44) + hs + px(6)));
+}
+
+static void aggiorna_esplora(void);
+static void mostra_pagina(int p) {
+    G.pagina = p;
+    if (G.tab) InvalidateRect(G.tab, NULL, FALSE);
+    for (int i = 0; i < G.n_ctl; i++) {
+        Ctl *c = &G.ctl[i];
+        if (c->h == G.barra) continue;
+        ShowWindow(c->h, c->pagina < 0 || c->pagina == p ? SW_SHOW : SW_HIDE);
+    }
+    if (p == 3 && !G.occupato && !G.prova && !G.es4.titolo[0]) aggiorna_esplora();
+    aggiorna_tasti();
+}
+
+// ------------------------------------------------------------------ azioni
+static void azione_analizza(void) {
+    ArgAnalisi *a = malloc(sizeof *a);
+    a->testo = testo_u8(G.testo); a->strato = G.strato;
+    if (!avvia(lav_analizza, a)) { free(a->testo); free(a); }
+}
+static void azione_confronta(void) {
+    ArgConfronto *a = calloc(1, sizeof *a);
+    char *ta = testo_u8(G.gruppo_a), *tb = testo_u8(G.gruppo_b);
+    a->a = righe_di(ta, &a->na); a->b = righe_di(tb, &a->nb); free(ta); free(tb);
+    a->strato = G.strato; a->quante = (int)numero(G.quante2, 10);
+    if (a->quante < 1) a->quante = 1;
+    if (a->quante > 50) a->quante = 50;
+    if (!a->na || !a->nb) { stato(L"Servono frasi in tutti e due i gruppi (una per riga)."); free(a->a); free(a->b); free(a); return; }
+    if (!avvia(lav_confronta, a)) { for (int i = 0; i < a->na; i++) free(a->a[i]); for (int i = 0; i < a->nb; i++) free(a->b[i]); free(a->a); free(a->b); free(a); }
+}
+static void azione_genera(void) {
+    ArgGenera *a = calloc(1, sizeof *a);
+    a->prompt = testo_u8(G.prompt);
+    if (!*a->prompt) { stato(L"Scrivi un prompt."); free(a->prompt); free(a); return; }
+    a->strato = G.strato; a->modo_ab = SendMessageW(G.modo_ab, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    a->feature = (int)numero(G.feat3, 0); a->forza = (float)numero(G.forza, 0.3);
+    a->max_tok = (int)numero(G.ntok, 40); if (a->max_tok < 1) a->max_tok = 1; if (a->max_tok > 500) a->max_tok = 500;
+    a->temp = (float)numero(G.temp, 0); a->seme = (uint32_t)numero(G.seme, 0);
+    if (a->modo_ab) {
+        char *ta = testo_u8(G.gruppo_a), *tb = testo_u8(G.gruppo_b);
+        a->a = righe_di(ta, &a->na); a->b = righe_di(tb, &a->nb); free(ta); free(tb);
+    }
+    wchar_t *p = W(a->prompt);
+    SetWindowTextW(G.orig, p); SetWindowTextW(G.mod, p); free(p);
+    SetWindowTextW(G.info3, L"");
+    if (!avvia(lav_genera, a)) { free(a->prompt); free(a->a); free(a->b); free(a); }
+}
+static void svuota_suggerimenti(void) {
+    SendMessageW(G.sugg, LVM_DELETEALLITEMS, 0, 0);
+    SetWindowTextW(lbl_sugg, L"Feature selettive");
+}
+
+static void azione_suggerisci(void) {
+    carica_indice_se_serve(G.strato);
+    svuota_suggerimenti();
+    if (!G.ix) { stato(L"Costruisci l'indice per questo corpus e strato."); return; }
+    // Riferimento: 5-30 attivazioni sui 7701 token utili delle 544 frasi.
+    // Gli indici IX1 non registravano il numero di token.
+    double scala = G.ix->n_token ? G.ix->n_token / 7701.0 : 1;
+    int minimo = (int)lround(5 * scala), massimo = (int)lround(30 * scala);
+    if (minimo < 1) minimo = 1;
+    if (massimo < 1) massimo = 1;
+    wchar_t titolo[128];
+    if (massimo == minimo) swprintf(titolo, 128, L"Feature selettive · su %d token · per picco", minimo);
+    else swprintf(titolo, 128, L"Feature selettive · da %d a %d token accesi · per picco", minimo, massimo);
+    SetWindowTextW(lbl_sugg, titolo);
+    enum { LIMITE = 40 };
+    int c[LIMITE], n = 0, vive = 0;
+    for (int f = 0; f < G.ix->d_sae; f++) {
+        int conta = G.ix->conteggi[f];
+        vive += conta > 0;
+        if (conta < minimo || conta > massimo) continue;
+        int j = n < LIMITE ? n : LIMITE;
+        float picco = G.ix->occ[(size_t)f * INDICE_TOP].v;
+        while (j && G.ix->occ[(size_t)c[j-1] * INDICE_TOP].v < picco) {
+            if (j < LIMITE) c[j] = c[j-1];
+            j--;
+        }
+        if (j < LIMITE) c[j] = f;
+        n++;
+    }
+    for (int i = 0; i < n && i < LIMITE; i++) {
+        int f = c[i];
+        wchar_t a[16], b[16], v[32]; swprintf(a, 16, L"%d", f); swprintf(b, 16, L"%d", G.ix->conteggi[f]);
+        swprintf(v, 32, L"%.1f", G.ix->occ[(size_t)f * INDICE_TOP].v); virgola(v);
+        const char *e = etichetta_di(G.strato, f); wchar_t *we = W(e ? e : "");
+        lv_riga(G.sugg, i, f, 4, a, b, v, we); free(we);
+    }
+    wchar_t token[64] = L"";
+    if (G.ix->n_token) swprintf(token, 64, L" · %lld token", (long long)G.ix->n_token);
+    stato(L"Strato %d · %d %ls%ls · %d feature attive su %d · %d selettive · %d mostrate",
+          G.strato, G.ix->n_frasi, G.ix->n_frasi == 1 ? L"testo" : L"testi", token, vive, G.ix->d_sae, n, n < LIMITE ? n : LIMITE);
+}
+static void azione_mostra(int f) {
+    riempi_esempi(&G.es4, G.esempi4, G.strato, f, 20);
+    const char *e = etichetta_di(G.strato, f);
+    wchar_t *we = W(e ? e : ""); SetWindowTextW(G.etichetta, we); free(we);
+}
+static void azione_salva(void) {
+    int f = (int)numero(G.feat4, -1);
+    if (f < 0) return;
+    char k[128]; chiave_etichetta(G.modello_caricato >= 0 ? G.modello_caricato : G.modello, G.strato, f, k, sizeof k);
+    char *t = testo_u8(G.etichetta);
+    etichette_metti(&G.et, k, t); free(t);
+    if (etichette_salva(&G.et, G.file_etichette)) stato(L"Non riesco a salvare le etichette.");
+    else { wchar_t *w = W(G.file_etichette); stato(L"Etichetta salvata in %ls", w); free(w); }
+    aggiorna_etichette_tutte();
+    if (G.an) riempi_lista1(0);
+}
+
+// Le prime due voci hanno un nome fisso. Per i testi importati il nome
+// nella lista è il nome del file, senza l'estensione.
+static void riempi_corpus(void) {
+    HWND cb = G.cb_corpus;
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    ComboBox_AddString(cb, L"Frasi di esempio");
+    ComboBox_AddString(cb, L"Testo dal web");
+    int sel = !strcmp(G.corpus, "web") ? 1 : 0;
+    char filtro[PERCORSO]; percorso_corpus("*", filtro);
+    wchar_t *w = W(filtro);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w, &fd); free(w);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            wchar_t *ext = wcsrchr(fd.cFileName, L'.');
+            if (!ext || _wcsicmp(ext, L".txt")) continue;
+            *ext = 0;
+            if (!*fd.cFileName || !_wcsicmp(fd.cFileName, L"web") || !_wcsicmp(fd.cFileName, L"web.fonti")) continue;
+            int i = ComboBox_AddString(cb, fd.cFileName);
+            char *id = U8(fd.cFileName);
+            if (!strcmp(id, G.corpus)) sel = i;
+            free(id);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    ComboBox_AddString(cb, L"Aggiungi i miei testi…");
+    ComboBox_SetCurSel(cb, sel);
+}
+
+static void aggiorna_esplora(void) {
+    svuota_suggerimenti();
+    esempi_libera(&G.es4); G.es4.titolo[0] = 0;
+    InvalidateRect(G.esempi4, NULL, FALSE);
+    if (!G.m || G.modello != G.modello_caricato) return;
+    riempi_esempi(&G.es4, G.esempi4, G.strato, (int)numero(G.feat4, 0), INDICE_TOP);
+    if (G.ix) azione_suggerisci();
+    else stato(L"Premi «Costruisci indice» per esplorare questo corpus allo strato %d.", G.strato);
+}
+
+static void cambia_corpus(const char *id) {
+    snprintf(G.corpus, sizeof G.corpus, "%s", id);
+    indice_libera(G.ix); G.ix = NULL;
+    riempi_corpus();
+    if (G.an && G.m) riempi_esempi(&G.es1, G.esempi1, G.an->strato, G.feat_sel, 12);
+    aggiorna_esplora();
+    if (!G.m) stato(L"Corpus pronto. Scegli un modello per costruire l'indice.");
+}
+
+static void scegli_corpus(void) {
+    int i = ComboBox_GetCurSel(G.cb_corpus);
+    if (i < 0) return;
+    if (i == ComboBox_GetCount(G.cb_corpus) - 1) {
+        riempi_corpus();
+        OPENFILENAMEW of = {sizeof of};
+        of.hwndOwner = G.win; of.nMaxFile = 65536;
+        of.lpstrFile = calloc(of.nMaxFile, sizeof(wchar_t));
+        of.lpstrTitle = L"Scegli uno o più file per il nuovo corpus";
+        of.lpstrFilter = L"File di testo (*.txt)\0*.txt\0";
+        of.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&of)) {
+            if (avvia(lav_importa, of.lpstrFile)) return;
+        } else if (CommDlgExtendedError()) stato(L"Impossibile aprire la selezione. Prova con meno file.");
+        free(of.lpstrFile);
+    } else if (i == 1) {
+        char p[PERCORSO], fonti[PERCORSO];
+        percorso_corpus("web", p); percorso_corpus("web.fonti", fonti);
+        if (esiste(p) && esiste(fonti)) cambia_corpus("web");
+        else { riempi_corpus(); avvia(lav_web, NULL); }
+    } else if (!i) cambia_corpus("");
+    else {
+        wchar_t nome[MAX_PATH];
+        ComboBox_GetLBText(G.cb_corpus, i, nome);
+        char *id = U8(nome); cambia_corpus(id); free(id);
+    }
+}
+
+static void cambia_modello(int mod) {
+    if (mod < 0 || mod >= N_CAT || G.occupato) return;
+    if (G.modello_scelto && mod == G.modello && G.modello_caricato == mod) return;
+    if (mod != G.modello) G.strato = CAT[mod].strato_base;
+    G.modello_scelto = 1;
+    G.modello = mod;
+    SetWindowTextW(G.etichetta, L"");
+    aggiorna_esplora();
+    riempi_strati();
+    wchar_t b[16]; swprintf(b, 16, L"%d", mod); ini_scrivi(L"modello", b);
+    swprintf(b, 16, L"%d", G.strato); ini_scrivi(L"strato", b);
+    avvia(lav_carica, (void *)(intptr_t)mod);
+}
+
+// ------------------------------------------------------------------ prova automatica
+// Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S]: la finestra sta fuori dallo schermo,
+// fa l'azione della scheda N, si fotografa e si chiude. Serve per controllarla senza disturbare.
+static void scatta_foto(void) {
+    RECT rc; GetWindowRect(G.win, &rc);
+    int w = rc.right - rc.left, hh = rc.bottom - rc.top;
+    HDC dc0 = GetDC(G.win), dc = CreateCompatibleDC(dc0);
+    HBITMAP bm = CreateCompatibleBitmap(dc0, w, hh);
+    SelectObject(dc, bm);
+    PrintWindow(G.win, dc, 2 /* PW_RENDERFULLCONTENT */);
+    BITMAPINFOHEADER bi = {sizeof bi, w, -hh, 1, 24, BI_RGB};
+    int riga = (w * 3 + 3) & ~3;
+    char *px_ = malloc((size_t)riga * hh);
+    GetDIBits(dc, bm, 0, hh, px_, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    FILE *f = _wfopen(G.foto, L"wb");
+    if (f) {
+        BITMAPFILEHEADER fh = {0x4D42, (DWORD)(sizeof fh + sizeof bi + (size_t)riga * hh), 0, 0, sizeof fh + sizeof bi};
+        fwrite(&fh, sizeof fh, 1, f); fwrite(&bi, sizeof bi, 1, f); fwrite(px_, 1, (size_t)riga * hh, f); fclose(f);
+    }
+    free(px_); DeleteObject(bm); DeleteDC(dc); ReleaseDC(G.win, dc0);
+    // anche il testo, perche' la foto di una finestra fuori schermo a volte non ridisegna un riquadro
+    wchar_t nome[MAX_PATH + 8]; swprintf(nome, MAX_PATH + 8, L"%ls.txt", G.foto);
+    FILE *t = _wfopen(nome, L"wb");
+    if (t) {
+        HWND campi[] = {G.stato, G.info3, G.orig, G.mod, G.cb_corpus, lbl_sugg};
+        for (int i = 0; i < (G.prova == 4 ? 6 : 4); i++) { char *u = testo_u8(campi[i]); fprintf(t, "%s\n---\n", u); free(u); }
+        if (G.prova == 4) {
+            char *u = U8(G.es4.titolo); fprintf(t, "%s\n", u); free(u);
+        }
+        char *titolo = testo_u8(G.win); fprintf(t, "%s\n", titolo); free(titolo);
+        char *dispositivi = testo_u8(G.tab); fprintf(t, "%s\n", dispositivi); free(dispositivi);
+        fclose(t);
+    }
+}
+static void azione_analizza(void); static void azione_confronta(void); static void azione_genera(void);
+static void azione_mostra(int f); static void azione_suggerisci(void); static void avvia_download_modello(void); static void scarica_se_manca(void); static void prova_fine(void);
+static void prova_feature(void) {
+    if (G.prova_feature) azione_mostra((int)numero(G.feat4, 0));
+    else if (ListView_GetItemCount(G.sugg) > 0)
+        ListView_SetItemState(G.sugg, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+}
+static void prova_avvia(void) {
+    int p = G.prova - 1;
+    if (p == 4) { avvia_download_modello(); return; }
+    if (p == 5) { scarica_se_manca(); if (!G.scaricando) prova_fine(); return; }   // come scegliere lo strato dal menu
+    mostra_pagina(p);
+    if (p == 0) azione_analizza();
+    else if (p == 1) azione_confronta();
+    else if (p == 2) azione_genera();
+    else {
+        char pi[PERCORSO]; percorso_indice(G.modello_caricato, G.strato, pi, sizeof pi);
+        if (!esiste(pi)) { avvia(lav_indice, (void *)(intptr_t)G.strato); return; }
+        azione_suggerisci();
+        prova_feature();
+        SetTimer(G.win, 1, 800, NULL);
+    }
+}
+static void prova_fine(void) { if (G.prova) SetTimer(G.win, 1, 600, NULL); }
+
+// ------------------------------------------------------------------ messaggi
+static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: G.win = h; return 0;
+    case WM_SIZE: disponi(); return 0;
+    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize.x = px(1300); ((MINMAXINFO *)lp)->ptMinTrackSize.y = px(640); return 0;
+    case WM_DPICHANGED: {
+        G.S = HIWORD(wp) / 96.0;
+        crea_font();
+        RECT *r = (RECT *)lp;
+        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp; HWND c = (HWND)lp;
+        SetBkMode(dc, TRANSPARENT);
+        if (c == G.stato) SetTextColor(dc, RGB(60, 60, 70));
+        if (c == G.info3) SetTextColor(dc, RGB(215, 105, 0));   // arancio della scheda Steering
+        if (c == G.orig || c == G.mod) { SetBkMode(dc, OPAQUE); SetBkColor(dc, GetSysColor(COLOR_WINDOW)); }
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    }
+    case WM_NOTIFY: {
+        NMHDR *n = (NMHDR *)lp;
+        if (n->code == LVN_ITEMCHANGED) {
+            NMLISTVIEW *l = (NMLISTVIEW *)lp;
+            if (!(l->uNewState & LVIS_SELECTED) || (l->uOldState & LVIS_SELECTED)) return 0;
+            int f = (int)l->lParam;
+            if (n->idFrom == ID_LISTA1) scegli_feature(f);
+            if (n->idFrom == ID_LISTA2) { scegli_feature(f); }
+            if (n->idFrom == ID_SUGG) { scegli_feature(f); azione_mostra(f); }
+            if (n->idFrom == ID_TUTTE) {
+                int fe = LOWORD(l->lParam), st = HIWORD(l->lParam);
+                if (st != G.strato && st < CAT[G.modello].strati) {
+                    G.strato = st; SendMessageW(G.cb_strato, CB_SETCURSEL, st, 0);
+                    sincronizza_dispositivi(); aggiorna_esplora();
+                }
+                scegli_feature(fe); azione_mostra(fe);
+            }
+            return 0;
+        }
+        return 0;
+    }
+    case WM_COMMAND: {
+        int id = LOWORD(wp), cod = HIWORD(wp);
+        if (id == ID_QUANTE && cod == EN_KILLFOCUS && !GetDlgItemInt(h, ID_QUANTE, NULL, FALSE)) {
+            SetWindowTextW(G.quante, L"50");
+            return 0;
+        }
+        if (id == ID_QUANTE && cod == EN_CHANGE && G.an && G.tok_sel < 0 && !G.frase_intera) {
+            riempi_lista1(1);
+            return 0;
+        }
+        if (id == ID_CORPUS && cod == CBN_SELCHANGE) { scegli_corpus(); return 0; }
+        if (id == ID_MODELLO && (cod == CBN_SELENDOK ||
+            (cod == CBN_SELCHANGE && !ComboBox_GetDroppedState(G.cb_modello)))) {
+            cambia_modello(ComboBox_GetCurSel(G.cb_modello));
+            return 0;
+        }
+        if (id == ID_STRATO && cod == CBN_SELCHANGE) {
+            G.strato = (int)SendMessageW(G.cb_strato, CB_GETCURSEL, 0, 0);
+            sincronizza_dispositivi();
+            wchar_t b[16]; swprintf(b, 16, L"%d", G.strato); ini_scrivi(L"strato", b);
+            SetWindowTextW(G.etichetta, L"");
+            if (G.pagina == 3) aggiorna_esplora();
+            else { svuota_suggerimenti(); G.es4.titolo[0] = 0; }
+            scarica_se_manca();
+            return 0;
+        }
+        switch (id) {
+        case ID_SCARICA_MODELLO: avvia_download_modello(); return 0;
+        case ID_SCARICA_TUTTI: {
+            const Voce *v = &CAT[G.modello];
+            int mancano = 0; for (int s = 0; s < v->strati; s++) { char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok); mancano += !ok; }
+            if (!mancano) { stato(L"Tutti gli strati di %hs sono già scaricati.", v->nome); return 0; }
+            wchar_t q[400]; swprintf(q, 400, L"Scaricare lo SAE di %d strati di %hs? Sono circa %.1f GB (il modello non serve riscaricarlo).", mancano, v->nome, mancano * v->gb_strato);
+            virgola(q);
+            if (MessageBoxW(h, q, L"Scarica tutti", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) avvia_download(1);
+            return 0;
+        }
+        case ID_ANNULLA: G.ferma_download = 1; return 0;
+        case ID_FERMA: G.ferma_lavoro = 1; return 0;
+        case ID_ANALIZZA: azione_analizza(); return 0;
+        case ID_CONFRONTA: azione_confronta(); return 0;
+        case ID_GENERA: azione_genera(); return 0;
+        case ID_INDICE: {
+            if (!avvia(lav_indice, (void *)(intptr_t)G.strato)) return 0;
+            return 0;
+        }
+        case ID_SUGGERISCI: azione_suggerisci(); return 0;
+        case ID_MOSTRA: { int f = (int)numero(G.feat4, 0); G.feat_sel = f; azione_mostra(f); return 0; }
+        case ID_SALVA: azione_salva(); return 0;
+        case ID_ESTENDI:
+            if (G.tok_sel >= 0) G.tok_sel = -1;
+            else G.frase_intera = !G.frase_intera;
+            riempi_lista1(1);
+            return 0;
+        case ID_CALORE: {
+            int t = (int)lp;
+            if (!G.an || t < 1 || t >= G.an->n) return 0;
+            G.tok_sel = G.tok_sel == t ? -1 : t;
+            riempi_lista1(1);
+            return 0;
+        }
+        }
+        return 0;
+    }
+    case WM_SAE_CALCOLO:
+        if ((int)lp == G.strato) {
+            G.disp_sae = (Dispositivo)wp;
+            aggiorna_dispositivi();
+        }
+        return 0;
+    case WM_STATO:
+        if (wp == 1) {
+            InterlockedExchange(&G.occupato, 0);
+            sincronizza_dispositivi();
+            aggiorna_tasti();
+            if (G.prova_in_coda) { G.prova_in_coda = 0; prova_avvia(); }
+            return 0;
+        }
+        SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp);
+        return 0;
+    case WM_ERRORE:
+        SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp);
+        MessageBeep(MB_ICONWARNING);
+        prova_fine();
+        return 0;
+    case WM_FINE_CARICA:
+        aggiorna_tasti(); aggiorna_etichette_tutte();
+        if (G.prova && (lp >= 0 || G.prova == 5)) G.prova_in_coda = 1;
+        if (!G.prova && G.pagina == 3 && lp >= 0) aggiorna_esplora();
+        return 0;
+    case WM_TIMER:
+        if (wp == 1) { KillTimer(h, 1); scatta_foto(); DestroyWindow(h); }
+        return 0;
+    case WM_FINE_ANALISI: {
+        Analisi *an = (Analisi *)lp;
+        if (G.an) { for (int i = 0; i < G.an->n; i++) free(G.an->pezzi[i]); free(G.an->pezzi); free(G.an->idx); free(G.an->val); free(G.an); }
+        G.an = an; G.tok_sel = -1; G.feat_sel = -1;
+        riepilogo_frase(an);
+        riempi_lista1(1);
+        wchar_t a[32], b[32], c[32];
+        swprintf(a, 32, L"%.2f", an->s_modello); virgola(a); swprintf(b, 32, L"%.2f", an->s_sae); virgola(b);
+        swprintf(c, 32, L"%.1f%%", an->materia_oscura * 100); virgola(c);
+        stato(L"%d token · modello %ls s · SAE %ls s · materia oscura (varianza che lo SAE non spiega) %ls", an->n, a, b, c);
+        prova_fine();
+        return 0;
+    }
+    case WM_FINE_CONFRONTO: {
+        Confronto *c = (Confronto *)lp;
+        SendMessageW(G.lista2, LVM_DELETEALLITEMS, 0, 0);
+        for (int i = 0; i < c->n; i++) {
+            RigaC *r = &c->r[i];
+            wchar_t a[16], d[32], x[32], y[32];
+            swprintf(a, 16, L"%d", r->f); swprintf(d, 32, L"%.3f", r->diff); swprintf(x, 32, L"%.3f", r->ma); swprintf(y, 32, L"%.3f", r->mb);
+            virgola(d); virgola(x); virgola(y);
+            const char *e = etichetta_di(c->strato, r->f); wchar_t *we = W(e ? e : "");
+            lv_riga(G.lista2, i, r->f, 6, a, r->lato ? L"più in B" : L"più in A", d, x, y, we); free(we);
+        }
+        stato(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", c->strato);
+        free(c->r); free(c);
+        prova_fine();
+        return 0;
+    }
+    case WM_PEZZO: {
+        HWND e = wp ? G.mod : G.orig;
+        wchar_t *t = (wchar_t *)lp;
+        // l'EDIT vuole \r\n per andare a capo
+        size_t n = wcslen(t); wchar_t *u = malloc(sizeof(wchar_t) * (2 * n + 1)), *q = u;
+        for (size_t i = 0; i < n; i++) { if (t[i] == L'\n') *q++ = L'\r'; *q++ = t[i]; }
+        *q = 0;
+        int l = GetWindowTextLengthW(e);
+        SendMessageW(e, EM_SETSEL, l, l); SendMessageW(e, EM_REPLACESEL, FALSE, (LPARAM)u);
+        free(u); free(t);
+        return 0;
+    }
+    case WM_FINE_GENERA:
+        SetWindowTextW(G.info3, (wchar_t *)lp); free((void *)lp);
+        stato(G.ferma_lavoro ? L"Generazione fermata." : L"Fatto: a sinistra il modello com'è, a destra con lo steering.");
+        prova_fine();
+        return 0;
+    case WM_CORPUS:
+        cambia_corpus((char *)lp); free((void *)lp); return 0;
+    case WM_FINE_INDICE: {
+        Indice *ix = (Indice *)lp;
+        indice_libera(G.ix); G.ix = ix; G.ix_modello = G.modello_caricato; G.ix_strato = (int)wp;
+        if (G.an && G.an->strato == G.strato) riempi_esempi(&G.es1, G.esempi1, G.strato, G.feat_sel, 12);
+        aggiorna_esplora();
+        if (G.prova) prova_feature();
+        prova_fine();
+        return 0;
+    }
+    case WM_DL_PROGRESSO:
+        SendMessageW(G.barra, PBM_SETPOS, wp, 0);
+        SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp);
+        return 0;
+    case WM_DL_FINE:
+        if (wp == 1) { riempi_strati(); return 0; }   // uno strato in piu' e' pronto
+        if (wp == 3) {                                 // modello pronto: se e' quello scelto, si carica
+            riempi_modelli();
+            if (G.prova == 5) { G.prova = 1; }         // prova: poi analizza col modello appena scaricato
+            if ((int)lp == G.modello) avvia(lav_carica, (void *)(intptr_t)G.modello);
+            return 0;
+        }
+        riempi_strati(); aggiorna_tasti();
+        SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp);
+        if ((G.prova == 5 && wp != 2) || G.prova == 6) prova_fine();
+        if (strato_in_coda >= 0 && !G.ferma_download && strato_in_coda == G.strato) scarica_se_manca();
+        return 0;
+    case WM_CLOSE:
+        G.ferma_download = 1; G.ferma_lavoro = 1;
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
+    (void)prec; (void)cmd;
+    G.ist = ist; G.modello_caricato = -1; G.sae_strato = -1; G.tok_sel = -1; G.tok_sopra = -1; G.ix_strato = -1;
+    InitializeCriticalSection(&G.cs_m);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&ic);
+    configura();
+    int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i + 1 < argc; i++) {
+        if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
+        else if (!wcscmp(argv[i], L"--foto")) wcsncpy(G.foto, argv[++i], MAX_PATH - 1);
+        else if (!wcscmp(argv[i], L"--modello")) { G.modello_scelto = 1; G.modello = _wtoi(argv[++i]); if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0; }
+        else if (!wcscmp(argv[i], L"--strato")) G.strato = _wtoi(argv[++i]);
+        else if (!wcscmp(argv[i], L"--corpus")) {
+            const wchar_t *nome = argv[++i];
+            if (wcspbrk(nome, L"\\/:*?\"<>|") || wcslen(nome) > 250) return 2;
+            char *u = U8(nome);
+            if (strcmp(u, "esempi")) snprintf(G.corpus, sizeof G.corpus, "%s", u);
+            free(u);
+        }
+        else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
+    }
+    if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
+
+    if (G.prova) G.modello_scelto = 1;
+    WNDCLASSEXW wc = {sizeof wc};
+    wc.lpfnWndProc = proc; wc.hInstance = ist; wc.lpszClassName = L"Sonda";
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hIcon = LoadIconW(ist, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon;
+    RegisterClassExW(&wc);
+    WNDCLASSEXW w2 = {sizeof w2};
+    w2.lpfnWndProc = proc_calore; w2.hInstance = ist; w2.lpszClassName = L"SondaCalore"; w2.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_HAND);
+    RegisterClassExW(&w2);
+    w2.lpfnWndProc = proc_esempi; w2.lpszClassName = L"SondaEsempi"; w2.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    RegisterClassExW(&w2);
+    w2.lpfnWndProc = proc_schede; w2.lpszClassName = L"SondaSchede"; w2.hCursor = NULL;
+    RegisterClassExW(&w2);
+
+    HDC dc = GetDC(NULL); G.S = GetDeviceCaps(dc, LOGPIXELSX) / 96.0; ReleaseDC(NULL, dc);
+    HWND h = CreateWindowExW(G.prova ? WS_EX_TOOLWINDOW : 0, L"Sonda", L"Sonda · dentro i modelli Qwen", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                             G.prova ? -6000 : CW_USEDEFAULT, G.prova ? 0 : CW_USEDEFAULT, px(1320), px(820), NULL, NULL, ist, NULL);
+    G.S = GetDpiForWindow(h) / 96.0;
+    crea_controlli();
+    crea_font();
+    aggiorna_dispositivi();
+    riempi_modelli(); riempi_strati(); riempi_corpus();
+    mostra_pagina(0);
+    disponi();
+    SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
+    if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
+    if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
+    ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : mostra);
+    UpdateWindow(h);
+    char p[MAX_PATH];
+    if (!G.modello_scelto) {
+        stato(L"Scegli un modello dal menu in alto per iniziare.");
+        SetFocus(G.cb_modello);
+    }
+    else if (percorso_modello(G.modello, p, sizeof p)) avvia(lav_carica, (void *)(intptr_t)G.modello);
+    else if (G.prova == 5) prova_avvia();
+    else stato(L"Scegli un modello. I file .gguf vanno nella cartella dei modelli (impostata in sonda.ini).");
+
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0)) {
+        if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+    return 0;
+}

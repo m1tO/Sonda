@@ -1,0 +1,42 @@
+// Il "motore": llama.cpp visto dalla finestra. Tre cose sole:
+//  1. leggere il vettore di ogni token all'uscita di uno strato (resid_post)
+//  2. generare testo
+//  3. generare con uno "steering" (un vettore sommato all'uscita di uno strato)
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+typedef struct Motore Motore;
+
+Motore *motore_apri(const char *percorso_gguf, char *errore, int n_errore);
+void    motore_chiudi(Motore *m);
+
+int  motore_n_strati(const Motore *m);
+int  motore_n_embd(const Motore *m);
+const char *motore_descrizione(const Motore *m);
+
+// Testo -> token. Restituisce quanti (al massimo max).
+int  motore_tokenizza(Motore *m, const char *testo, int32_t *tok, int max);
+// Il pezzo di testo di un token, in UTF-8 (puo' essere mezzo carattere). Restituisce i byte.
+int  motore_pezzo(Motore *m, int32_t tok, char *buf, int n);
+
+// Fa passare i token nel modello e restituisce i vettori dello strato:
+// n_tok x n_embd numeri (da liberare con free). NULL se qualcosa va storto.
+float *motore_leggi(Motore *m, const int32_t *tok, int n_tok, int strato);
+
+// Generazione. vettore = NULL: modello originale; altrimenti n_embd numeri sommati
+// all'uscita di `strato` su ogni token (strato >= 1).
+// temperatura 0 = sempre la parola piu' probabile (come app.py).
+// su_pezzo riceve il testo man mano (UTF-8 completo); stop != 0 interrompe.
+typedef void (*MotorePezzo)(const char *testo, void *ud);
+int motore_genera(Motore *m, const char *prompt, int strato, const float *vettore,
+                  int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                  MotorePezzo su_pezzo, void *ud, volatile int *stop);
+
+// Configurazione effettiva del modello e dispositivo da riusare per lo SAE.
+struct ggml_backend_device;
+const char *motore_calcolo(const Motore *m);
+int motore_blocchi_gpu(const Motore *m); // comprende anche l'uscita se sulla GPU
+struct ggml_backend_device *motore_gpu(const Motore *m);
+int motore_strati_gpu(const char *percorso, size_t libera);
+const char *motore_processore(void);

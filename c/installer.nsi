@@ -1,0 +1,93 @@
+; Installer di Sonda: per l'utente corrente, senza permessi di amministratore.
+Unicode true
+!define NOME "Sonda"
+!define VERSIONE "1.6"
+Name "${NOME}"
+OutFile "Sonda-installa.exe"
+InstallDir "$LOCALAPPDATA\Programs\Sonda"
+RequestExecutionLevel user
+SetCompressor zlib
+Icon "sonda.ico"
+UninstallIcon "sonda.ico"
+
+Page directory
+Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
+
+Section "Sonda"
+  SetOutPath "$INSTDIR"
+  File "dist\Sonda.exe"
+  File "dist\corpus.txt"
+  File "LEGGIMI.md"
+  File /oname=LICENSE-llama.cpp.txt "llama.cpp\LICENSE"
+  File "CUDA.txt"
+  File "dist\ggml-base.dll"
+  File "dist\ggml-cpu-alderlake.dll"
+  File "dist\ggml-cpu-cannonlake.dll"
+  File "dist\ggml-cpu-cascadelake.dll"
+  File "dist\ggml-cpu-cooperlake.dll"
+  File "dist\ggml-cpu-haswell.dll"
+  File "dist\ggml-cpu-icelake.dll"
+  File "dist\ggml-cpu-ivybridge.dll"
+  File "dist\ggml-cpu-piledriver.dll"
+  File "dist\ggml-cpu-sandybridge.dll"
+  File "dist\ggml-cpu-sapphirerapids.dll"
+  File "dist\ggml-cpu-skylakex.dll"
+  File "dist\ggml-cpu-sse42.dll"
+  File "dist\ggml-cpu-x64.dll"
+  File "dist\ggml-cpu-zen4.dll"
+  File "dist\ggml.dll"
+  File "dist\libllama.dll"
+  SetOutPath "$INSTDIR\cuda"
+  File "dist\cuda\ggml-cuda.dll"
+  File "dist\cuda\cudart64_12.dll"
+  File "dist\cuda\cublas64_12.dll"
+  File "dist\cuda\cublasLt64_12.dll"
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\Disinstalla.exe"
+  CreateShortcut "$SMPROGRAMS\Sonda.lnk" "$INSTDIR\Sonda.exe"
+  CreateShortcut "$DESKTOP\Sonda.lnk" "$INSTDIR\Sonda.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda" "DisplayName" "Sonda"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda" "DisplayVersion" "${VERSIONE}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda" "DisplayIcon" "$INSTDIR\Sonda.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda" "UninstallString" '"$INSTDIR\Disinstalla.exe"'
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda" "NoModify" 1
+SectionEnd
+
+; La disinstallazione toglie il programma, NON i modelli, gli SAE e le etichette
+; (stanno in %LOCALAPPDATA%\Sonda e possono pesare decine di GB: si tolgono a mano).
+Section "Uninstall"
+  Delete "$INSTDIR\Sonda.exe"
+  Delete "$INSTDIR\ggml-base.dll"
+  Delete "$INSTDIR\ggml-cpu-alderlake.dll"
+  Delete "$INSTDIR\ggml-cpu-cannonlake.dll"
+  Delete "$INSTDIR\ggml-cpu-cascadelake.dll"
+  Delete "$INSTDIR\ggml-cpu-cooperlake.dll"
+  Delete "$INSTDIR\ggml-cpu-haswell.dll"
+  Delete "$INSTDIR\ggml-cpu-icelake.dll"
+  Delete "$INSTDIR\ggml-cpu-ivybridge.dll"
+  Delete "$INSTDIR\ggml-cpu-piledriver.dll"
+  Delete "$INSTDIR\ggml-cpu-sandybridge.dll"
+  Delete "$INSTDIR\ggml-cpu-sapphirerapids.dll"
+  Delete "$INSTDIR\ggml-cpu-skylakex.dll"
+  Delete "$INSTDIR\ggml-cpu-sse42.dll"
+  Delete "$INSTDIR\ggml-cpu-x64.dll"
+  Delete "$INSTDIR\ggml-cpu-zen4.dll"
+  Delete "$INSTDIR\ggml.dll"
+  Delete "$INSTDIR\libllama.dll"
+  Delete "$INSTDIR\corpus.txt"
+  Delete "$INSTDIR\LEGGIMI.md"
+  Delete "$INSTDIR\LICENSE-llama.cpp.txt"
+  Delete "$INSTDIR\CUDA.txt"
+  Delete "$INSTDIR\cuda\ggml-cuda.dll"
+  Delete "$INSTDIR\cuda\cudart64_12.dll"
+  Delete "$INSTDIR\cuda\cublas64_12.dll"
+  Delete "$INSTDIR\cuda\cublasLt64_12.dll"
+  RMDir "$INSTDIR\cuda"
+  Delete "$INSTDIR\Disinstalla.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\Sonda.lnk"
+  Delete "$DESKTOP\Sonda.lnk"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonda"
+SectionEnd
