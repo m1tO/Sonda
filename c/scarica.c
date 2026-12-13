@@ -19,7 +19,7 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     uc.dwStructSize = sizeof uc;
     uc.lpszHostName = host; uc.dwHostNameLength = 256;
     uc.lpszUrlPath = percorso; uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(wurl, 0, 0, &uc)) { snprintf(errore, n_errore, "indirizzo non valido"); return -1; }
+    if (!WinHttpCrackUrl(wurl, 0, 0, &uc)) { snprintf(errore, n_errore, TR("indirizzo non valido", "invalid address")); return -1; }
 
     char parte[1024]; snprintf(parte, sizeof parte, "%s.part", dest);
     wchar_t wparte[1024], wdest[1024];
@@ -35,7 +35,7 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : NULL;
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", percorso, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : NULL;
-    if (!r) { snprintf(errore, n_errore, "connessione non riuscita (%lu)", GetLastError()); goto fine; }
+    if (!r) { snprintf(errore, n_errore, TR("connessione non riuscita (%lu)", "connection failed (%lu)"), GetLastError()); goto fine; }
     DWORD rp = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(r, WINHTTP_OPTION_REDIRECT_POLICY, &rp, sizeof rp);
 
@@ -43,12 +43,12 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     if (gia) swprintf(intest, 128, L"Range: bytes=%llu-", (unsigned long long)gia);
     if (!WinHttpSendRequest(r, gia ? intest : WINHTTP_NO_ADDITIONAL_HEADERS, gia ? (DWORD)-1L : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(r, NULL)) {
-        snprintf(errore, n_errore, "il server non risponde (%lu)", GetLastError()); goto fine;
+        snprintf(errore, n_errore, TR("il server non risponde (%lu)", "the server does not answer (%lu)"), GetLastError()); goto fine;
     }
     DWORD stato = 0, l = sizeof stato;
     WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &stato, &l, WINHTTP_NO_HEADER_INDEX);
-    if (stato == 416) { gia = 0; DeleteFileW(wparte); snprintf(errore, n_errore, "file parziale non valido, riprova"); goto fine; }
-    if (stato != 200 && stato != 206) { snprintf(errore, n_errore, "il server ha risposto %lu", stato); goto fine; }
+    if (stato == 416) { gia = 0; DeleteFileW(wparte); snprintf(errore, n_errore, TR("file parziale non valido, riprova", "partial file not valid, try again")); goto fine; }
+    if (stato != 200 && stato != 206) { snprintf(errore, n_errore, TR("il server ha risposto %lu", "the server answered %lu"), stato); goto fine; }
     if (stato == 200) gia = 0;   // il server ricomincia da capo
 
     wchar_t lun[64]; l = sizeof lun;
@@ -58,7 +58,7 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     uint64_t totale = gia + resto;
 
     HANDLE f = CreateFileW(wparte, GENERIC_WRITE, 0, NULL, gia ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { snprintf(errore, n_errore, "non riesco a scrivere %s", parte); goto fine; }
+    if (f == INVALID_HANDLE_VALUE) { snprintf(errore, n_errore, TR("non riesco a scrivere %s", "cannot write %s"), parte); goto fine; }
     if (gia) { LARGE_INTEGER z = {0}; SetFilePointerEx(f, z, NULL, FILE_END); }
 
     enum { BUF = 1 << 20 };
@@ -82,9 +82,9 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     free(buf);
     CloseHandle(f);
     if (annullato) { esito = 1; goto fine; }
-    if (rotto) { snprintf(errore, n_errore, rotto == 1 ? "connessione interrotta: riprova, riprende da dove era" : "disco pieno?"); goto fine; }
-    if (totale && fatto != totale) { snprintf(errore, n_errore, "scaricato solo in parte: riprova"); goto fine; }
-    if (!MoveFileExW(wparte, wdest, MOVEFILE_REPLACE_EXISTING)) { snprintf(errore, n_errore, "non riesco a rinominare il file"); goto fine; }
+    if (rotto) { snprintf(errore, n_errore, rotto == 1 ? TR("connessione interrotta: riprova, riprende da dove era", "connection lost: try again, it resumes where it left off") : TR("disco pieno?", "disk full?")); goto fine; }
+    if (totale && fatto != totale) { snprintf(errore, n_errore, TR("scaricato solo in parte: riprova", "only partly downloaded: try again")); goto fine; }
+    if (!MoveFileExW(wparte, wdest, MOVEFILE_REPLACE_EXISTING)) { snprintf(errore, n_errore, TR("non riesco a rinominare il file", "cannot rename the file")); goto fine; }
     esito = 0;
 fine:
     if (r) WinHttpCloseHandle(r);
@@ -141,9 +141,9 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     int64_t g = pt_dimensione(parte);
     d.gia = g > 0 ? (uint64_t)g : 0; d.fatto = d.gia;
     d.f = fopen(parte, d.gia ? "ab" : "wb");
-    if (!d.f) { snprintf(errore, n_errore, "non riesco a scrivere %s", parte); return -1; }
+    if (!d.f) { snprintf(errore, n_errore, TR("non riesco a scrivere %s", "cannot write %s"), parte); return -1; }
     CURL *c = curl_easy_init();
-    if (!c) { fclose(d.f); snprintf(errore, n_errore, "libcurl non parte"); return -1; }
+    if (!c) { fclose(d.f); snprintf(errore, n_errore, TR("libcurl non parte", "libcurl does not start")); return -1; }
     char range[64];
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "Sonda/1.0");
@@ -162,12 +162,12 @@ int scarica_file(const char *url, const char *dest, ScaricaProgresso prog, void 
     curl_easy_cleanup(c);
     int chiuso = fclose(d.f);
     if (d.annullato) return 1;
-    if (st == 416) { pt_cancella(parte); snprintf(errore, n_errore, "file parziale non valido, riprova"); return -1; }
-    if (st != 200 && st != 206) { snprintf(errore, n_errore, st ? "il server ha risposto %ld" : "il server non risponde", st); return -1; }
-    if (d.rotto == 2 || chiuso) { snprintf(errore, n_errore, "disco pieno?"); return -1; }
-    if (r != CURLE_OK) { snprintf(errore, n_errore, "connessione interrotta: riprova, riprende da dove era (%s)", curl_easy_strerror(r)); return -1; }
-    if (d.totale && d.fatto != d.totale) { snprintf(errore, n_errore, "scaricato solo in parte: riprova"); return -1; }
-    if (pt_rinomina(parte, dest)) { snprintf(errore, n_errore, "non riesco a rinominare il file"); return -1; }
+    if (st == 416) { pt_cancella(parte); snprintf(errore, n_errore, TR("file parziale non valido, riprova", "partial file not valid, try again")); return -1; }
+    if (st != 200 && st != 206) { snprintf(errore, n_errore, st ? TR("il server ha risposto %ld", "the server answered %ld") : TR("il server non risponde", "the server does not answer"), st); return -1; }
+    if (d.rotto == 2 || chiuso) { snprintf(errore, n_errore, TR("disco pieno?", "disk full?")); return -1; }
+    if (r != CURLE_OK) { snprintf(errore, n_errore, TR("connessione interrotta: riprova, riprende da dove era (%s)", "connection lost: try again, it resumes where it left off (%s)"), curl_easy_strerror(r)); return -1; }
+    if (d.totale && d.fatto != d.totale) { snprintf(errore, n_errore, TR("scaricato solo in parte: riprova", "only partly downloaded: try again")); return -1; }
+    if (pt_rinomina(parte, dest)) { snprintf(errore, n_errore, TR("non riesco a rinominare il file", "cannot rename the file")); return -1; }
     return 0;
 }
 #endif

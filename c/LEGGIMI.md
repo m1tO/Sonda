@@ -1,4 +1,4 @@
-# Sonda 1.7 per Windows
+# Sonda 1.8 per Windows
 
 Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
 Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal

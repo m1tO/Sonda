@@ -136,7 +136,7 @@ int motore_strati_gpu(const char *percorso, size_t libera) {
 static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
                       char *errore, int n_errore) {
     Motore *m = calloc(1, sizeof *m);
-    if (!m) { snprintf(errore, n_errore, "Memoria insufficiente"); return NULL; }
+    if (!m) { snprintf(errore, n_errore, TR("Memoria insufficiente", "Not enough memory")); return NULL; }
     m->dispositivi[0] = gpu;
     m->blocchi_gpu = strati;
     struct llama_model_params mp = llama_model_default_params();
@@ -145,7 +145,7 @@ static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
     mp.split_mode = LLAMA_SPLIT_MODE_NONE;
     mp.main_gpu = 0;
     m->model = llama_model_load_from_file(percorso, mp);
-    if (!m->model) { snprintf(errore, n_errore, "Non riesco a caricare il modello:\n%s", percorso); free(m); return NULL; }
+    if (!m->model) { snprintf(errore, n_errore, TR("Non riesco a caricare il modello:\n%s", "Could not load the model:\n%s"), percorso); free(m); return NULL; }
     m->vocab = llama_model_get_vocab(m->model);
     m->n_embd = llama_model_n_embd(m->model);
     m->n_strati = llama_model_n_layer(m->model);
@@ -162,7 +162,7 @@ static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
     cp.cb_eval = gancio; cp.cb_eval_user_data = &m->cat;
     cp.n_ctx = 1024; cp.n_batch = 1024;
     if (m->gen) m->ctx = llama_init_from_model(m->model, cp);
-    if (!m->ctx || !m->gen) { snprintf(errore, n_errore, "Non riesco a creare il contesto"); motore_chiudi(m); return NULL; }
+    if (!m->ctx || !m->gen) { snprintf(errore, n_errore, TR("Non riesco a creare il contesto", "Could not create the context")); motore_chiudi(m); return NULL; }
     if (!gpu) snprintf(m->calcolo, sizeof m->calcolo, "CPU");
     else if (strati > m->n_strati)
         snprintf(m->calcolo, sizeof m->calcolo, "CUDA · %s", ggml_backend_dev_description(gpu));
@@ -180,7 +180,7 @@ Motore *motore_apri(const char *percorso, char *errore, int n_errore) {
         iniz = 1;
     }
     if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
-        snprintf(errore, n_errore, "Manca il motore di calcolo (file ggml-cpu-*.dll accanto a Sonda.exe)");
+        snprintf(errore, n_errore, TR("Manca il motore di calcolo (file ggml-cpu-*.dll accanto a Sonda.exe)", "The compute engine is missing (ggml-cpu-* files next to Sonda)"));
         return NULL;
     }
     size_t libera;

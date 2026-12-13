@@ -28,6 +28,12 @@ int     pt_cartella_exe(char *out, size_t n);             // dove sta il program
 void    pt_oggi(int *giorno, int *mese, int *anno);
 void    pt_debug(const char *s);                          // messaggi per il debugger (Windows) o stderr
 
+// Lingua dell'interfaccia: 0 = italiano, 1 = inglese. La sceglie chi avvia (lingua del sistema
+// o impostazione salvata); TR/TRc scelgono la scritta giusta tra le due scritte accanto nel codice.
+extern int pt_inglese;
+int     pt_sistema_italiano(void);                       // 1 se il sistema e' in italiano
+#define TR(it, en)  (pt_inglese ? (en) : (it))
+
 // File aperto in sola lettura e mappato in memoria (per gli SAE da centinaia di MB).
 typedef struct { const uint8_t *dati; uint64_t dim; void *h1_, *h2_; } PtMappa;
 int     pt_mappa(const char *percorso, PtMappa *m);       // 0 = ok

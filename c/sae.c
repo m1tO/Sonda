@@ -149,48 +149,48 @@ static int pkl_leggi(const uint8_t *p, size_t n, Tensore *t, int max) {
 // ----------------------------------------------------------------- API
 int sae_apri(Sae *s, const char *percorso) {
     memset(s, 0, sizeof *s);
-    if (!pt_esiste(percorso)) { snprintf(s->errore, 256, "non trovo %s", percorso); return -1; }
+    if (!pt_esiste(percorso)) { snprintf(s->errore, 256, TR("non trovo %s", "cannot find %s"), percorso); return -1; }
     PtMappa *mp = calloc(1, sizeof *mp);
-    if (pt_mappa(percorso, mp)) { free(mp); snprintf(s->errore, 256, "non riesco a mappare il file"); return -1; }
+    if (pt_mappa(percorso, mp)) { free(mp); snprintf(s->errore, 256, TR("non riesco a mappare il file", "cannot map the file")); return -1; }
     s->mappa_ = mp;
     const uint8_t *b = mp->dati;
 
     Voce v[64];
     int nv = zip_indice(b, mp->dim, v, 64);
-    if (nv <= 0) { snprintf(s->errore, 256, "il file non e' uno zip di PyTorch"); sae_chiudi(s); return -1; }
+    if (nv <= 0) { snprintf(s->errore, 256, TR("il file non e' uno zip di PyTorch", "the file is not a PyTorch zip")); sae_chiudi(s); return -1; }
     const Voce *pkl = NULL;
     for (int i = 0; i < nv; i++) {
         size_t l = strlen(v[i].nome);
         if (l >= 8 && !strcmp(v[i].nome + l - 8, "data.pkl")) pkl = &v[i];
     }
-    if (!pkl) { snprintf(s->errore, 256, "manca data.pkl"); sae_chiudi(s); return -1; }
+    if (!pkl) { snprintf(s->errore, 256, TR("manca data.pkl", "data.pkl is missing")); sae_chiudi(s); return -1; }
 
     Tensore t[8];
     int nt = pkl_leggi(b + pkl->inizio, (size_t)pkl->dim, t, 8);
     for (int j = 0; j < nt; j++) {
-        if (!t[j].float32) { snprintf(s->errore, 256, "%s non e' float32", t[j].nome); sae_chiudi(s); return -1; }
+        if (!t[j].float32) { snprintf(s->errore, 256, TR("%s non e' float32", "%s is not float32"), t[j].nome); sae_chiudi(s); return -1; }
         char cerco[32]; snprintf(cerco, sizeof cerco, "/data/%s", t[j].storage);
         const float *dati = NULL; uint64_t byte = 0;
         for (int i = 0; i < nv; i++) {
             size_t l = strlen(v[i].nome), lc = strlen(cerco);
             if (l >= lc && !strcmp(v[i].nome + l - lc, cerco)) { dati = (const float *)(b + v[i].inizio); byte = v[i].dim; }
         }
-        if (!dati) { snprintf(s->errore, 256, "manca lo storage di %s", t[j].nome); sae_chiudi(s); return -1; }
+        if (!dati) { snprintf(s->errore, 256, TR("manca lo storage di %s", "storage of %s is missing"), t[j].nome); sae_chiudi(s); return -1; }
         uint64_t attesi = 4;
         for (int d = 0; d < t[j].n_forma; d++) attesi *= (uint64_t)t[j].forma[d];
-        if (attesi != byte) { snprintf(s->errore, 256, "%s: dimensioni incoerenti", t[j].nome); sae_chiudi(s); return -1; }
+        if (attesi != byte) { snprintf(s->errore, 256, TR("%s: dimensioni incoerenti", "%s: inconsistent sizes"), t[j].nome); sae_chiudi(s); return -1; }
         if (!strcmp(t[j].nome, "W_enc")) {
             s->W_enc = dati; s->d_sae = t[j].forma[0]; s->d_model = t[j].forma[1];
             s->W_enc_girata = t[j].n_passi == 2 && t[j].passi[0] == 1;   // salvata come d_model x d_sae
         }
         if (!strcmp(t[j].nome, "W_dec") && !(t[j].n_passi == 2 && t[j].passi[1] == 1)) {
-            snprintf(s->errore, 256, "W_dec salvata in un ordine inatteso"); sae_chiudi(s); return -1;
+            snprintf(s->errore, 256, TR("W_dec salvata in un ordine inatteso", "W_dec stored in an unexpected order")); sae_chiudi(s); return -1;
         }
         if (!strcmp(t[j].nome, "W_dec")) s->W_dec = dati;
         if (!strcmp(t[j].nome, "b_enc")) s->b_enc = dati;
         if (!strcmp(t[j].nome, "b_dec")) s->b_dec = dati;
     }
-    if (!s->W_enc || !s->W_dec || !s->b_enc || !s->b_dec) { snprintf(s->errore, 256, "mancano dei pezzi dello SAE"); sae_chiudi(s); return -1; }
+    if (!s->W_enc || !s->W_dec || !s->b_enc || !s->b_dec) { snprintf(s->errore, 256, TR("mancano dei pezzi dello SAE", "parts of the SAE are missing")); sae_chiudi(s); return -1; }
     return 0;
 }
 

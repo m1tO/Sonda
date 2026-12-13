@@ -28,6 +28,7 @@
 #include "sae.h"
 #include "scarica.h"
 #include "corpus.h"
+#include "piattaforma.h"
 
 // ------------------------------------------------------------------ catalogo
 typedef struct {
@@ -82,7 +83,7 @@ enum {
     ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
     ID_ORIG, ID_MOD, ID_INFO3,
     ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
-    ID_CORPUS,
+    ID_CORPUS, ID_LINGUA,
 };
 
 // ------------------------------------------------------------------ stato
@@ -109,7 +110,8 @@ static struct {
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
     HWND prompt, modo_f, modo_ab, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
-    HWND cb_corpus;
+    HWND cb_corpus, bt_lingua;
+    int lingua_forzata;
     Ctl ctl[96]; int n_ctl;
     HFONT font, font_b, font_mono, font_mono_b, font_titolo;
     double S;                  // scala DPI
@@ -175,7 +177,7 @@ static double numero(HWND h, double def) {
     wchar_t *fine; double v = wcstod(b, &fine);
     return fine == b ? def : v;
 }
-static void virgola(wchar_t *s) { for (; *s; s++) if (*s == L'.') *s = L','; }
+static void virgola(wchar_t *s) { if (pt_inglese) return; for (; *s; s++) if (*s == L'.') *s = L','; }
 static int esiste(const char *percorso) {
     wchar_t *w = W(percorso); DWORD a = GetFileAttributesW(w); free(w);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
@@ -307,6 +309,8 @@ static void configura(void) {
     ini_leggi(L"strato", "-1", b, sizeof b); G.strato = atoi(b);
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
     etichette_carica(&G.et, G.file_etichette);
+    ini_leggi(L"lingua", "", b, sizeof b);
+    if (!G.lingua_forzata) pt_inglese = !strcmp(b, "en") ? 1 : !strcmp(b, "it") ? 0 : !pt_sistema_italiano();
 }
 
 // ================================================================== lavori (thread)
@@ -324,13 +328,13 @@ static void aggiorna_tasti(void);
 static void lav_carica(void *arg);
 static void aggiorna_dispositivi(void);
 static int avvia(Lavoro f, void *arg) {
-    if (InterlockedCompareExchange(&G.occupato, 1, 0) != 0) { stato(L"Aspetta: sto ancora lavorando."); return 0; }
+    if (InterlockedCompareExchange(&G.occupato, 1, 0) != 0) { stato(TR(L"Aspetta: sto ancora lavorando.", L"Wait: I'm still working.")); return 0; }
     G.ferma_lavoro = 0;
     Avvio *a = malloc(sizeof *a); a->f = f; a->arg = arg;
     HANDLE h = (HANDLE)_beginthreadex(NULL, 0, esegui, a, 0, NULL);
     if (!h) {
         free(a); InterlockedExchange(&G.occupato, 0);
-        stato(L"Non riesco ad avviare il lavoro."); return 0;
+        stato(TR(L"Non riesco ad avviare il lavoro.", L"Could not start the job.")); return 0;
     }
     CloseHandle(h);
     lavoro_attivo = f;
@@ -354,10 +358,10 @@ static int prepara_sae(int strato) {
     if (G.sae_strato >= 0) { sae_chiudi(&G.sae); G.sae_strato = -1; }
     char p[MAX_PATH]; int ok;
     percorso_sae(G.modello_caricato, strato, p, sizeof p, &ok);
-    if (!ok) { errore_da_thread(L"Lo SAE dello strato %d non c'è ancora: premi «Scarica strato».", strato); return 0; }
-    if (sae_apri(&G.sae, p)) { wchar_t *e = W(G.sae.errore); errore_da_thread(L"SAE dello strato %d: %ls", strato, e); free(e); return 0; }
+    if (!ok) { errore_da_thread(TR(L"Lo SAE dello strato %d non c'è ancora: premi «Scarica strato».", L"The SAE for layer %d is not here yet: pick the layer again from the menu to download it."), strato); return 0; }
+    if (sae_apri(&G.sae, p)) { wchar_t *e = W(G.sae.errore); errore_da_thread(TR(L"SAE dello strato %d: %ls", L"SAE for layer %d: %ls"), strato, e); free(e); return 0; }
     if (G.sae.d_model != motore_n_embd(G.m)) {
-        errore_da_thread(L"Questo SAE è per vettori da %d numeri, il modello ne ha %d.", G.sae.d_model, motore_n_embd(G.m));
+        errore_da_thread(TR(L"Questo SAE è per vettori da %d numeri, il modello ne ha %d.", L"This SAE is for vectors of %d numbers, the model has %d."), G.sae.d_model, motore_n_embd(G.m));
         sae_chiudi(&G.sae); return 0;
     }
     sae_attiva_gpu(&G.sae, motore_gpu(G.m));
@@ -397,13 +401,13 @@ static void lav_carica(void *arg) {
     int mod = (int)(intptr_t)arg;
     char p[MAX_PATH];
     if (!percorso_modello(mod, p, sizeof p)) {
-        if (CAT[mod].dl_url) errore_da_thread(L"%hs non è ancora sul PC: premi «Scarica il modello» (%.1f GB).", CAT[mod].nome, CAT[mod].dl_byte / 1e9);
-        else { wchar_t *w = W(p); errore_da_thread(L"Manca il file del modello: %ls", w); free(w); }
+        if (CAT[mod].dl_url) errore_da_thread(TR(L"%hs non è ancora sul PC: premi «Scarica il modello» (%.1f GB).", L"%hs is not on this PC yet: press «Download model» (%.1f GB)."), CAT[mod].nome, CAT[mod].dl_byte / 1e9);
+        else { wchar_t *w = W(p); errore_da_thread(TR(L"Manca il file del modello: %ls", L"Model file missing: %ls"), w); free(w); }
         PostMessageW(G.win, WM_FINE_CARICA, 0, -1); return;
     }
     MEMORYSTATUSEX ms = {sizeof ms}; GlobalMemoryStatusEx(&ms);
     uint64_t serve = dimensione(p);
-    stato_da_thread(L"Carico %hs (%.1f GB; RAM libera %.1f GB)…", CAT[mod].nome, serve / 1e9, ms.ullAvailPhys / 1e9);
+    stato_da_thread(TR(L"Carico %hs (%.1f GB; RAM libera %.1f GB)…", L"Loading %hs (%.1f GB; free RAM %.1f GB)…"), CAT[mod].nome, serve / 1e9, ms.ullAvailPhys / 1e9);
     EnterCriticalSection(&G.cs_m);
     if (G.sae_strato >= 0) { sae_chiudi(&G.sae); G.sae_strato = -1; }
     if (G.m) { motore_chiudi(G.m); G.m = NULL; }
@@ -419,11 +423,11 @@ static void lav_carica(void *arg) {
     if (!m) { wchar_t *w = W(err); errore_da_thread(L"%ls", w); free(w); PostMessageW(G.win, WM_FINE_CARICA, 0, -1); return; }
     double s = adesso() - t0;
     if (!motore_gpu(m) && serve > ms.ullAvailPhys)
-        stato_da_thread(L"%hs pronto (%.1f s). Attenzione: pesa %.1f GB e di RAM libera ce n'erano %.1f: sarà lento.",
+        stato_da_thread(TR(L"%hs pronto (%.1f s). Attenzione: pesa %.1f GB e di RAM libera ce n'erano %.1f: sarà lento.", L"%hs ready (%.1f s). Warning: it takes %.1f GB and only %.1f GB of RAM were free: it will be slow."),
                         CAT[mod].nome, s, serve / 1e9, ms.ullAvailPhys / 1e9);
     else {
         wchar_t *w = W(motore_gpu(m) ? motore_calcolo(m) : motore_processore());
-        stato_da_thread(L"%hs pronto in %.1f s · %d strati · %d numeri per token · %ls", CAT[mod].nome, s,
+        stato_da_thread(TR(L"%hs pronto in %.1f s · %d strati · %d numeri per token · %ls", L"%hs ready in %.1f s · %d layers · %d numbers per token · %ls"), CAT[mod].nome, s,
                         motore_n_strati(m), motore_n_embd(m), w);
         free(w);
     }
@@ -434,15 +438,15 @@ static void lav_carica(void *arg) {
 typedef struct { char *testo; int strato; } ArgAnalisi;
 static void lav_analizza(void *p) {
     ArgAnalisi *a = p;
-    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
+    if (!G.m) { errore_da_thread(TR(L"Nessun modello caricato.", L"No model loaded.")); goto fine; }
     if (!prepara_sae(a->strato)) goto fine;
     int32_t tok[MAX_TOK];
     int n = motore_tokenizza(G.m, a->testo, tok, MAX_TOK);
-    if (n <= 0) { errore_da_thread(L"Scrivi un testo."); goto fine; }
-    stato_da_thread(L"Leggo lo strato %d…", a->strato);
+    if (n <= 0) { errore_da_thread(TR(L"Scrivi un testo.", L"Write some text.")); goto fine; }
+    stato_da_thread(TR(L"Leggo lo strato %d…", L"Reading layer %d…"), a->strato);
     double t0 = adesso();
     float *h = motore_leggi(G.m, tok, n, a->strato);
-    if (!h) { errore_da_thread(L"Lettura dello strato non riuscita."); goto fine; }
+    if (!h) { errore_da_thread(TR(L"Lettura dello strato non riuscita.", L"Could not read the layer.")); goto fine; }
     double t1 = adesso();
     int k = CAT[G.modello_caricato].k, D = G.sae.d_model;
     Analisi *an = calloc(1, sizeof *an);
@@ -495,11 +499,11 @@ static float *medie_sae(char **frasi, int n, int strato) {
 
 static void lav_confronta(void *p) {
     ArgConfronto *a = p;
-    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
+    if (!G.m) { errore_da_thread(TR(L"Nessun modello caricato.", L"No model loaded.")); goto fine; }
     if (!prepara_sae(a->strato)) goto fine;
-    stato_da_thread(L"Confronto %d frasi contro %d allo strato %d…", a->na, a->nb, a->strato);
+    stato_da_thread(TR(L"Confronto %d frasi contro %d allo strato %d…", L"Comparing %d sentences against %d at layer %d…"), a->na, a->nb, a->strato);
     float *ma = medie_sae(a->a, a->na, a->strato), *mb = medie_sae(a->b, a->nb, a->strato);
-    if (G.ferma_lavoro) { free(ma); free(mb); stato_da_thread(L"Confronto interrotto."); goto fine; }
+    if (G.ferma_lavoro) { free(ma); free(mb); stato_da_thread(TR(L"Confronto interrotto.", L"Comparison stopped.")); goto fine; }
     int F = G.sae.d_sae;
     Confronto *c = calloc(1, sizeof *c);
     c->strato = a->strato;
@@ -556,44 +560,44 @@ static float *media_residual(char **frasi, int n, int strato) {
 static void lav_genera(void *p) {
     ArgGenera *a = p;
     float *v = NULL;
-    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); goto fine; }
-    if (a->strato < 1) { errore_da_thread(L"Lo steering si può fare dallo strato 1 in su."); goto fine; }
+    if (!G.m) { errore_da_thread(TR(L"Nessun modello caricato.", L"No model loaded.")); goto fine; }
+    if (a->strato < 1) { errore_da_thread(TR(L"Lo steering si può fare dallo strato 1 in su.", L"Steering works from layer 1 up.")); goto fine; }
     int D = motore_n_embd(G.m);
-    stato_da_thread(L"Preparo il vettore…");
+    stato_da_thread(TR(L"Preparo il vettore…", L"Preparing the vector…"));
     float nt = norma_tipica(a->strato);
     v = malloc(sizeof(float) * D);
     wchar_t cosa[512];
     if (!a->modo_ab) {
         if (!prepara_sae(a->strato)) goto fine;
-        if (a->feature < 0 || a->feature >= G.sae.d_sae) { errore_da_thread(L"La feature va da 0 a %d.", G.sae.d_sae - 1); goto fine; }
+        if (a->feature < 0 || a->feature >= G.sae.d_sae) { errore_da_thread(TR(L"La feature va da 0 a %d.", L"Features go from 0 to %d."), G.sae.d_sae - 1); goto fine; }
         sae_direzione(&G.sae, a->feature, v);
         const char *e = etichetta_di(a->strato, a->feature);
         wchar_t *we = W(e ? e : "");
         swprintf(cosa, 512, L"feature %d%ls%ls%ls", a->feature, e ? L" (" : L"", we, e ? L")" : L"");
         free(we);
     } else {
-        if (!a->na || !a->nb) { errore_da_thread(L"Per la differenza A−B servono frasi in tutti e due i gruppi (scheda Confronta)."); goto fine; }
+        if (!a->na || !a->nb) { errore_da_thread(TR(L"Per la differenza A−B servono frasi in tutti e due i gruppi (scheda Confronta).", L"The A−B difference needs sentences in both groups (Compare tab).")); goto fine; }
         float *ma = media_residual(a->a, a->na, a->strato), *mb = media_residual(a->b, a->nb, a->strato);
         double n2 = 0;
         for (int d = 0; d < D; d++) { v[d] = ma[d] - mb[d]; n2 += (double)v[d] * v[d]; }
         for (int d = 0; d < D; d++) v[d] /= (float)sqrt(n2 > 0 ? n2 : 1);
         free(ma); free(mb);
-        swprintf(cosa, 512, L"direzione A−B (%d contro %d frasi)", a->na, a->nb);
+        swprintf(cosa, 512, TR(L"direzione A−B (%d contro %d frasi)", L"A−B direction (%d vs %d sentences)"), a->na, a->nb);
     }
     for (int d = 0; d < D; d++) v[d] *= a->forza * nt;
     CtxPezzo c0 = {0}, c1 = {1};
-    stato_da_thread(L"Genero l'originale…");
+    stato_da_thread(TR(L"Genero l'originale…", L"Generating the original…"));
     double t0 = adesso();
     int n0 = motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c0, &G.ferma_lavoro);
     double t1 = adesso();
     if (!G.ferma_lavoro) {
-        stato_da_thread(L"Genero con lo steering…");
+        stato_da_thread(TR(L"Genero con lo steering…", L"Generating with steering…"));
         motore_genera(G.m, a->prompt, a->strato, v, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
     }
     wchar_t *info = malloc(sizeof(wchar_t) * 1024), f1[32], f2[32];
     swprintf(f1, 32, L"%+.2f", a->forza); virgola(f1);
     swprintf(f2, 32, L"%.1f", n0 > 0 ? n0 / (t1 - t0) : 0.0); virgola(f2);
-    swprintf(info, 1024, L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo",
+    swprintf(info, 1024, TR(L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo", L"Layer %d · %ls · strength %ls (= %.0f on a typical length of %.0f) · %ls tokens per second"),
              a->strato, cosa, f1, fabsf(a->forza) * nt, nt, f2);
     PostMessageW(G.win, WM_FINE_GENERA, 0, (LPARAM)info);
 fine:
@@ -622,7 +626,7 @@ static char **righe_di(const char *testo, int *n) {
 }
 static int progresso_web(int fatti, int totale, const char *fonte, void *ud) {
     (void)ud;
-    stato_da_thread(L"Scarico il corpus · %hs · %d/%d", fonte, fatti, totale);
+    stato_da_thread(TR(L"Scarico il corpus · %hs · %d/%d", L"Downloading the corpus · %hs · %d/%d"), fonte, fatti, totale);
     return G.ferma_lavoro;
 }
 
@@ -632,10 +636,10 @@ static int prepara_web(void) {
     percorso_corpus("web.fonti", fonti);
     if (esiste(file) && esiste(fonti)) return 1;
     int r = corpus_scarica_web(file, fonti, progresso_web, NULL, err, sizeof err);
-    if (r == 1) { stato_da_thread(L"Download del corpus annullato."); return 0; }
+    if (r == 1) { stato_da_thread(TR(L"Download del corpus annullato.", L"Corpus download cancelled.")); return 0; }
     if (r) {
         wchar_t *e = W(err);
-        errore_da_thread(L"Download del corpus non riuscito · %ls", e);
+        errore_da_thread(TR(L"Download del corpus non riuscito · %ls", L"Corpus download failed · %ls"), e);
         free(e);
         return 0;
     }
@@ -670,7 +674,7 @@ static void lav_importa(void *arg) {
     wcsncpy(base, inizio ? inizio + 1 : file[0], 80);
     wchar_t *ext = wcsrchr(base, L'.');
     if (ext && !_wcsicmp(ext, L".txt")) *ext = 0;
-    if (!*base) wcscpy(base, L"Testi");
+    if (!*base) wcscpy(base, TR(L"Testi", L"Texts"));
     char *id = NULL, dest[PERCORSO], err[512] = "";
     for (int i = 1; ; i++) {
         if (n > 1) swprintf(nome, 144, L"%ls + %d", base, n - 1);
@@ -681,14 +685,14 @@ static void lav_importa(void *arg) {
         if (!esiste(dest)) break;
         free(id);
     }
-    stato_da_thread(L"Importo %d file…", n);
+    stato_da_thread(TR(L"Importo %d file…", L"Importing %d files…"), n);
     char **file8 = malloc(sizeof(char *) * n);
     for (int i = 0; i < n; i++) file8[i] = U8(file[i]);
     int r_imp = corpus_importa((const char **)file8, n, dest, &G.ferma_lavoro, err, sizeof err);
     for (int i = 0; i < n; i++) free(file8[i]);
     free(file8);
     if (r_imp) {
-        wchar_t *e = W(err); errore_da_thread(L"Importazione non riuscita · %ls", e); free(e); free(id);
+        wchar_t *e = W(err); errore_da_thread(TR(L"Importazione non riuscita · %ls", L"Import failed · %ls"), e); free(e); free(id);
     } else PostMessageW(G.win, WM_CORPUS, 0, (LPARAM)id);
     if (multipli) for (int i = 0; i < n; i++) free((void *)file[i]);
     free(file); free(buf);
@@ -712,12 +716,12 @@ static void codifica_lotto(Indice *ix, Lotto *l, int k) {
 
 static void lav_indice(void *p) {
     int strato = (int)(intptr_t)p;
-    if (!G.m) { errore_da_thread(L"Nessun modello caricato."); return; }
+    if (!G.m) { errore_da_thread(TR(L"Nessun modello caricato.", L"No model loaded.")); return; }
     if (!prepara_sae(strato)) return;
     if (!strcmp(G.corpus, "web") && !prepara_web()) return;
     char file[PERCORSO]; percorso_corpus(G.corpus, file);
     char *c = leggi_file(file, NULL);
-    if (!c) { wchar_t *w = W(file); errore_da_thread(L"Manca il corpus: %ls", w); free(w); return; }
+    if (!c) { wchar_t *w = W(file); errore_da_thread(TR(L"Manca il corpus: %ls", L"Corpus missing: %ls"), w); free(w); return; }
     int n; char **frasi = *G.corpus ? corpus_pezzi(c, &n) : righe_di(c, &n);
     free(c);
     Indice *ix = indice_nuovo(G.sae.d_sae, n, frasi);
@@ -726,13 +730,13 @@ static void lav_indice(void *p) {
     l.h = malloc(sizeof(float) * MAX_TOK * d);
     l.idx = malloc(sizeof(int) * MAX_TOK * k);
     l.val = malloc(sizeof(float) * MAX_TOK * k);
-    if (!l.h || !l.idx || !l.val) { errore_da_thread(L"Memoria insufficiente per l'indice."); goto fine; }
+    if (!l.h || !l.idx || !l.val) { errore_da_thread(TR(L"Memoria insufficiente per l'indice.", L"Not enough memory for the index.")); goto fine; }
     double t0 = adesso();
     for (int s = 0; s < n && !G.ferma_lavoro; s++) {
         int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[s], tok, MAX_TOK);
         if (nt < 2) continue;
         float *h = motore_leggi(G.m, tok, nt, strato);
-        if (!h) { errore_da_thread(L"Errore del modello sul testo %d. Indice non salvato.", s + 1); goto fine; }
+        if (!h) { errore_da_thread(TR(L"Errore del modello sul testo %d. Indice non salvato.", L"Model error on text %d. Index not saved."), s + 1); goto fine; }
         for (int t = 1; t < nt; t++) {
             memcpy(l.h + l.n*d, h + t*d, sizeof(float) * d);
             l.frase[l.n] = s; l.pos[l.n++] = t;
@@ -740,13 +744,13 @@ static void lav_indice(void *p) {
         }
         free(h);
         double e = adesso() - t0;
-        stato_da_thread(L"Indice dello strato %d · testo %d di %d · mancano circa %.0f s", strato, s + 1, n, e / (s + 1) * (n - s - 1));
+        stato_da_thread(TR(L"Indice dello strato %d · testo %d di %d · mancano circa %.0f s", L"Index for layer %d · text %d of %d · about %.0f s left"), strato, s + 1, n, e / (s + 1) * (n - s - 1));
     }
     if (l.n && !G.ferma_lavoro) codifica_lotto(ix, &l, k);
-    if (G.ferma_lavoro) { stato_da_thread(L"Indice interrotto."); goto fine; }
-    if (!ix->n_token) { errore_da_thread(L"Servono testi con almeno due token."); goto fine; }
+    if (G.ferma_lavoro) { stato_da_thread(TR(L"Indice interrotto.", L"Index stopped.")); goto fine; }
+    if (!ix->n_token) { errore_da_thread(TR(L"Servono testi con almeno due token.", L"Texts need at least two tokens.")); goto fine; }
     char pi[PERCORSO]; percorso_indice(G.modello_caricato, strato, pi, sizeof pi);
-    if (indice_salva(ix, pi)) { errore_da_thread(L"Impossibile salvare l'indice."); goto fine; }
+    if (indice_salva(ix, pi)) { errore_da_thread(TR(L"Impossibile salvare l'indice.", L"Could not save the index.")); goto fine; }
     PostMessageW(G.win, WM_FINE_INDICE, strato, (LPARAM)ix);
     ix = NULL;
 fine:
@@ -760,14 +764,14 @@ static int dl_progresso(uint64_t fatto, uint64_t tot, void *ud) {
     CtxDl *c = ud;
     int perm = tot ? (int)(fatto * 1000 / tot) : 0;
     wchar_t *b = malloc(sizeof(wchar_t) * 256);
-    swprintf(b, 256, L"Scarico lo SAE dello strato %d (%d di %d): %.0f di %.0f MB", c->strato, c->i + 1, c->n, fatto / 1e6, tot / 1e6);
+    swprintf(b, 256, TR(L"Scarico lo SAE dello strato %d (%d di %d): %.0f di %.0f MB", L"Downloading the SAE for layer %d (%d of %d): %.0f of %.0f MB"), c->strato, c->i + 1, c->n, fatto / 1e6, tot / 1e6);
     PostMessageW(G.win, WM_DL_PROGRESSO, perm, (LPARAM)b);
     return G.ferma_download;
 }
 static int sha_progresso(uint64_t fatto, uint64_t tot, void *ud) {
     (void)ud;
     wchar_t *b = malloc(sizeof(wchar_t) * 256);
-    swprintf(b, 256, L"Controllo che il file sia integro (impronta SHA-256): %.0f%%", tot ? 100.0 * fatto / tot : 0.0);
+    swprintf(b, 256, TR(L"Controllo che il file sia integro (impronta SHA-256): %.0f%%", L"Checking the file is intact (SHA-256 hash): %.0f%%"), tot ? 100.0 * fatto / tot : 0.0);
     PostMessageW(G.win, WM_DL_PROGRESSO, tot ? (int)(fatto * 1000 / tot) : 0, (LPARAM)b);
     return G.ferma_download;
 }
@@ -775,7 +779,7 @@ static int dl_mod_progresso(uint64_t fatto, uint64_t tot, void *ud) {
     const Voce *v = ud;
     int perm = tot ? (int)(fatto * 1000 / tot) : 0;
     wchar_t *b = malloc(sizeof(wchar_t) * 256);
-    swprintf(b, 256, L"Scarico il modello %hs: %.2f di %.2f GB", v->nome, fatto / 1e9, tot / 1e9);
+    swprintf(b, 256, TR(L"Scarico il modello %hs: %.2f di %.2f GB", L"Downloading model %hs: %.2f of %.2f GB"), v->nome, fatto / 1e9, tot / 1e9);
     virgola(b);
     PostMessageW(G.win, WM_DL_PROGRESSO, perm, (LPARAM)b);
     return G.ferma_download;
@@ -786,16 +790,16 @@ static void scarica_modello(ArgDl *a) {
     snprintf(dest, sizeof dest, "%s\\%s", G.dir_modelli, v->dl_file);
     wchar_t *fine = malloc(sizeof(wchar_t) * 600);
     int r = scarica_file(v->dl_url, dest, dl_mod_progresso, (void *)v, err, sizeof err);
-    if (r == 1) swprintf(fine, 600, L"Download del modello interrotto. Riprendendo, si riparte da dove era.");
-    else if (r < 0) { wchar_t *we = W(err); swprintf(fine, 600, L"Download del modello non riuscito: %ls", we); free(we); }
+    if (r == 1) swprintf(fine, 600, TR(L"Download del modello interrotto. Riprendendo, si riparte da dove era.", L"Model download stopped. Restarting it resumes where it left off."));
+    else if (r < 0) { wchar_t *we = W(err); swprintf(fine, 600, TR(L"Download del modello non riuscito: %ls", L"Model download failed: %ls"), we); free(we); }
     else {
         int h = impronta_sha256(dest, hex, sha_progresso, NULL);
-        if (h == 1) { swprintf(fine, 600, L"Controllo interrotto: il file c'è, ma non è stato verificato."); r = 0; }
+        if (h == 1) { swprintf(fine, 600, TR(L"Controllo interrotto: il file c'è, ma non è stato verificato.", L"Check stopped: the file is there, but it was not verified.")); r = 0; }
         else if (h != 0 || strcmp(hex, v->dl_sha)) {
             wchar_t *w = W(dest); DeleteFileW(w); free(w);
-            swprintf(fine, 600, L"Il file scaricato non è identico a quello pubblicato (impronta diversa): l'ho cancellato. Riprova.");
+            swprintf(fine, 600, TR(L"Il file scaricato non è identico a quello pubblicato (impronta diversa): l'ho cancellato. Riprova.", L"The downloaded file is not identical to the published one (different hash): I deleted it. Try again."));
             r = -1;
-        } else swprintf(fine, 600, L"%hs scaricato e controllato: identico a quello pubblicato.", v->nome);
+        } else swprintf(fine, 600, TR(L"%hs scaricato e controllato: identico a quello pubblicato.", L"%hs downloaded and checked: identical to the published one."), v->nome);
     }
     InterlockedExchange(&G.scaricando, 0);
     PostMessageW(G.win, WM_DL_FINE, r == 0 ? 2 : 0, (LPARAM)fine);
@@ -821,13 +825,13 @@ static unsigned __stdcall lav_download(void *p) {
         else if (r < 0) {
             errori++;
             free(msg); msg = malloc(sizeof(wchar_t) * 512);
-            wchar_t *we = W(err); swprintf(msg, 512, L"Strato %d: %ls", a->strati[i], we); free(we);
+            wchar_t *we = W(err); swprintf(msg, 512, TR(L"Strato %d: %ls", L"Layer %d: %ls"), a->strati[i], we); free(we);
         }
     }
     wchar_t *fine = malloc(sizeof(wchar_t) * 600);
-    if (G.ferma_download) swprintf(fine, 600, L"Download interrotto (%d strati completati). Riprendendo, si riparte da dove era.", fatti);
-    else if (errori) swprintf(fine, 600, L"Download: %d strati scaricati, %d non riusciti. %ls", fatti, errori, msg ? msg : L"");
-    else swprintf(fine, 600, L"Download completato: %d strati scaricati.", fatti);
+    if (G.ferma_download) swprintf(fine, 600, TR(L"Download interrotto (%d strati completati). Riprendendo, si riparte da dove era.", L"Download stopped (%d layers done). Restarting it resumes where it left off."), fatti);
+    else if (errori) swprintf(fine, 600, TR(L"Download: %d strati scaricati, %d non riusciti. %ls", L"Download: %d layers downloaded, %d failed. %ls"), fatti, errori, msg ? msg : L"");
+    else swprintf(fine, 600, TR(L"Download completato: %d strati scaricati.", L"Download complete: %d layers downloaded."), fatti);
     free(msg);
     free(a->strati); free(a);
     InterlockedExchange(&G.scaricando, 0);
@@ -841,21 +845,21 @@ static int spazio_libero_gb(const char *dir, double *gb) {
 static void avvia_download_modello(void) {
     const Voce *v = &CAT[G.modello];
     char p[MAX_PATH];
-    if (percorso_modello(G.modello, p, sizeof p)) { stato(L"%hs è già sul PC.", v->nome); return; }
-    if (!v->dl_url) { stato(L"Questo modello non si scarica dalla app: va convertito a mano (vedi LEGGIMI)."); return; }
+    if (percorso_modello(G.modello, p, sizeof p)) { stato(TR(L"%hs è già sul PC.", L"%hs is already on this PC."), v->nome); return; }
+    if (!v->dl_url) { stato(TR(L"Questo modello non si scarica dalla app: va convertito a mano (vedi LEGGIMI).", L"This model can't be downloaded from the app: it has to be converted by hand (see LEGGIMI).")); return; }
     double libero; spazio_libero_gb(G.dir_modelli, &libero);
     double gb = v->dl_byte / 1e9;
-    if (libero < gb + 1) { stato(L"Spazio insufficiente: servono %.1f GB, liberi %.1f GB.", gb + 1, libero); return; }
+    if (libero < gb + 1) { stato(TR(L"Spazio insufficiente: servono %.1f GB, liberi %.1f GB.", L"Not enough disk space: %.1f GB needed, %.1f GB free."), gb + 1, libero); return; }
     MEMORYSTATUSEX ms = {sizeof ms}; GlobalMemoryStatusEx(&ms);
     double ram = ms.ullTotalPhys / 1e9;
     wchar_t q[600];
-    swprintf(q, 600, L"Scaricare %hs?\n\nFile: %hs (%.1f GB) da Hugging Face.\nSpazio libero: %.0f GB.\nRAM del PC: %.0f GB%ls",
+    swprintf(q, 600, TR(L"Scaricare %hs?\n\nFile: %hs (%.1f GB) da Hugging Face.\nSpazio libero: %.0f GB.\nRAM del PC: %.0f GB%ls", L"Download %hs?\n\nFile: %hs (%.1f GB) from Hugging Face.\nFree disk space: %.0f GB.\nPC RAM: %.0f GB%ls"),
              v->nome, v->dl_file, gb, libero, ram,
-             gb + 2 > ram ? L"\n\nAttenzione: il modello è più grande della RAM. Funzionerà, ma leggendo dal disco: sarà molto lento."
-             : gb + 6 > ram ? L"\n\nIl modello occupa quasi tutta la RAM: chiudi i programmi pesanti mentre lo usi." : L"");
+             gb + 2 > ram ? TR(L"\n\nAttenzione: il modello è più grande della RAM. Funzionerà, ma leggendo dal disco: sarà molto lento.", L"\n\nWarning: the model is bigger than the RAM. It will work, but reading from disk: it will be very slow.")
+             : gb + 6 > ram ? TR(L"\n\nIl modello occupa quasi tutta la RAM: chiudi i programmi pesanti mentre lo usi.", L"\n\nThe model fills almost all the RAM: close heavy programs while you use it.") : L"");
     virgola(q);
-    if (!G.prova && MessageBoxW(G.win, q, L"Scarica il modello", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(L"Sto già scaricando."); return; }
+    if (!G.prova && MessageBoxW(G.win, q, TR(L"Scarica il modello", L"Download model"), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(TR(L"Sto già scaricando.", L"Already downloading.")); return; }
     ArgDl *a = calloc(1, sizeof *a);
     a->mod = G.modello; a->modello = 1; a->strati = NULL;
     G.ferma_download = 0;
@@ -871,13 +875,13 @@ static void scarica_se_manca(void) {
     if (ok) { strato_in_coda = -1; return; }
     if (G.scaricando) {
         strato_in_coda = G.strato;
-        stato(L"Lo strato %d lo scarico appena finisce il download in corso.", G.strato);
+        stato(TR(L"Lo strato %d lo scarico appena finisce il download in corso.", L"I'll download layer %d as soon as the current download ends."), G.strato);
         return;
     }
     avvia_download(0);
 }
 static void avvia_download(int tutti) {
-    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(L"Sto già scaricando."); return; }
+    if (InterlockedCompareExchange(&G.scaricando, 1, 0) != 0) { stato(TR(L"Sto già scaricando.", L"Already downloading.")); return; }
     ArgDl *a = calloc(1, sizeof *a);
     a->mod = G.modello;
     a->strati = malloc(sizeof(int) * MAX_STRATI);
@@ -936,12 +940,12 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SelectObject(dc, G.font);
         SetTextColor(dc, RGB(110, 110, 110));
         wchar_t testa[512];
-        if (!G.an) swprintf(testa, 512, L"Scrivi una frase e premi «Analizza».");
+        if (!G.an) swprintf(testa, 512, TR(L"Scrivi una frase e premi «Analizza».", L"Write a sentence and press «Analyze»."));
         else {
             const char *e = etichetta_di(G.an->strato, G.feat_sel);
             wchar_t *we = W(e ? e : "");
-            if (G.tok_sel >= 0) swprintf(testa, 512, L"Token «%ls» · Feature %d selezionata. Clicca di nuovo il token per tornare alla frase.", G.an->pezzi[G.tok_sel], G.feat_sel);
-            else swprintf(testa, 512, L"Clicca un token per vedere tutte le sue attivazioni. Il rosa indica l'intensità della feature %d%ls%ls.", G.feat_sel, e ? L" · " : L"", we);
+            if (G.tok_sel >= 0) swprintf(testa, 512, TR(L"Token «%ls» · Feature %d selezionata. Clicca di nuovo il token per tornare alla frase.", L"Token «%ls» · feature %d selected. Click the token again to go back to the sentence."), G.an->pezzi[G.tok_sel], G.feat_sel);
+            else swprintf(testa, 512, TR(L"Clicca un token per vedere tutte le sue attivazioni. Il rosa indica l'intensità della feature %d%ls%ls.", L"Click a token to see all its activations. Pink shows how strongly feature %d%ls%ls fires."), G.feat_sel, e ? L" · " : L"", we);
             free(we);
         }
         RECT rt = {px(8), px(4), rc.right - px(8), px(4) + px(20)};
@@ -969,7 +973,7 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (G.tok_sopra >= 0 && G.tok_sopra < G.an->n) {
                 wchar_t b[256], v[32];
                 swprintf(v, 32, L"%.2f", valore_di(G.an, G.tok_sopra, G.feat_sel)); virgola(v);
-                if (G.tok_sopra == 0) swprintf(b, 256, L"«%ls» primo token: pozzo dell'attenzione, escluso", G.an->pezzi[0]);
+                if (G.tok_sopra == 0) swprintf(b, 256, TR(L"«%ls» primo token: pozzo dell'attenzione, escluso", L"«%ls» first token: attention sink, left out"), G.an->pezzi[0]);
                 else swprintf(b, 256, L"«%ls» → %ls", G.an->pezzi[G.tok_sopra], v);
                 SelectObject(dc, G.font_b); SetTextColor(dc, ROSA);
                 RECT rb = {px(8), rc.bottom - px(22), rc.right - px(8), rc.bottom - px(2)};
@@ -1096,15 +1100,15 @@ static void riempi_esempi(Esempi *e, HWND pannello, int strato, int f, int quant
     const char *et = etichetta_di(strato, f);
     wchar_t *we = W(et ? et : "");
     if (!G.ix) {
-        swprintf(e->titolo, 512, L"Feature %d%ls%.180ls · l'indice dello strato %d non c'è ancora (scheda «Esplora feature» → «Costruisci indice»).",
+        swprintf(e->titolo, 512, TR(L"Feature %d%ls%.180ls · l'indice dello strato %d non c'è ancora (scheda «Esplora feature» → «Costruisci indice»).", L"Feature %d%ls%.180ls · there is no index for layer %d yet («Explore features» tab → «Build index»)."),
                  f, et ? L" · " : L"", we, strato);
     } else if (f < 0 || f >= G.ix->d_sae) {
-        swprintf(e->titolo, 512, L"La feature va da 0 a %d.", G.ix->d_sae - 1);
+        swprintf(e->titolo, 512, TR(L"La feature va da 0 a %d.", L"Features go from 0 to %d."), G.ix->d_sae - 1);
     } else {
         int c = G.ix->conteggi[f];
-        swprintf(e->titolo, 512, L"Feature %d%ls%.180ls · strato %d · attivazioni su %d token · corpus di %d %ls%ls",
-                 f, et ? L" · " : L"", we, strato, c, G.ix->n_frasi, G.ix->n_frasi == 1 ? L"testo" : L"testi",
-                 c ? L"" : L". Prova un altro corpus o strato.");
+        swprintf(e->titolo, 512, TR(L"Feature %d%ls%.180ls · strato %d · attivazioni su %d token · corpus di %d %ls%ls", L"Feature %d%ls%.180ls · layer %d · fires on %d tokens · corpus of %d %ls%ls"),
+                 f, et ? L" · " : L"", we, strato, c, G.ix->n_frasi, G.ix->n_frasi == 1 ? TR(L"testo", L"text") : TR(L"testi", L"texts"),
+                 c ? L"" : TR(L". Prova un altro corpus o strato.", L". Try another corpus or layer."));
         Occorrenza *o = G.ix->occ + (size_t)f * INDICE_TOP;
         EnterCriticalSection(&G.cs_m);
         if (G.m) {
@@ -1190,13 +1194,13 @@ static void riempi_lista1(int seleziona) {
     if (token >= 0) {
         righe = 0;
         while (righe < an->k && an->val[token * an->k + righe] > 0) righe++;
-        swprintf(titolo, 256, L"Token «%ls» · %d attivazioni, dalla più forte", an->pezzi[token], righe);
-        wcscpy(pulsante, L"Torna alla frase");
+        swprintf(titolo, 256, TR(L"Token «%ls» · %d attivazioni, dalla più forte", L"Token «%ls» · %d activations, strongest first"), an->pezzi[token], righe);
+        wcscpy(pulsante, TR(L"Torna alla frase", L"Back to sentence"));
     } else {
         if (!G.frase_intera && righe > limite) righe = limite;
-        swprintf(titolo, 256, L"Frase · %d di %d feature attive, ordinate per picco", righe, G.n_righe1);
-        if (G.frase_intera) swprintf(pulsante, 48, L"Prime %d", limite);
-        else wcscpy(pulsante, L"Mostra tutte");
+        swprintf(titolo, 256, TR(L"Frase · %d di %d feature attive, ordinate per picco", L"Sentence · %d of %d active features, by peak"), righe, G.n_righe1);
+        if (G.frase_intera) swprintf(pulsante, 48, TR(L"Prime %d", L"Top %d"), limite);
+        else wcscpy(pulsante, TR(L"Mostra tutte", L"Show all"));
     }
     SetWindowTextW(G.titolo1, titolo);
     SetWindowTextW(G.estendi, pulsante);
@@ -1235,7 +1239,9 @@ static void scegli_feature(int f) {
 // ================================================================== schede colorate
 // Una striscia disegnata a mano: ogni scheda ha il suo colore, quella aperta e' piena,
 // e sotto corre una riga dello stesso colore per far capire in che scheda si e'.
-static const wchar_t *NOMI_SCHEDE[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature"};
+static const wchar_t *NOMI_SCHEDE_IT[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature"};
+static const wchar_t *NOMI_SCHEDE_EN[] = {L"What lights up", L"Compare", L"Steering", L"Explore features"};
+#define NOMI_SCHEDE (pt_inglese ? NOMI_SCHEDE_EN : NOMI_SCHEDE_IT)
 static const COLORREF COLORI_SCHEDE[] = {RGB(255, 46, 110), RGB(0, 122, 255), RGB(255, 140, 0), RGB(0, 175, 110)};
 static RECT rett_schede[4];
 static int scheda_sopra = -1;
@@ -1244,21 +1250,21 @@ static void mostra_pagina(int p);
 // Il riquadro ha uno spazio riservato sulla destra della striscia delle schede.
 static wchar_t testo_modello[80], testo_sae[48];
 static void aggiorna_dispositivi(void) {
-    static const wchar_t *nomi[] = {L"In attesa", L"Caricamento…", L"CPU (processore)", L"GPU (CUDA)", L"CPU + GPU"};
+    const wchar_t *nomi[] = {TR(L"In attesa", L"Idle"), TR(L"Caricamento…", L"Loading…"), TR(L"CPU (processore)", L"CPU (processor)"), L"GPU (CUDA)", L"CPU + GPU"};
     if (G.disp_modello == MISTO)
-        swprintf(testo_modello, 80, L"CPU + GPU  ·  %d/%d strati su GPU", G.blocchi_gpu, G.strati_totali);
+        swprintf(testo_modello, 80, TR(L"CPU + GPU  ·  %d/%d strati su GPU", L"CPU + GPU  ·  %d/%d layers on GPU"), G.blocchi_gpu, G.strati_totali);
     else wcscpy(testo_modello, nomi[G.disp_modello]);
     wcscpy(testo_sae, nomi[G.disp_sae]);
     wchar_t testo[180];
-    swprintf(testo, 180, L"Modello · %ls   |   SAE · %ls", testo_modello, testo_sae);
+    swprintf(testo, 180, TR(L"Modello · %ls   |   SAE · %ls", L"Model · %ls   |   SAE · %ls"), testo_modello, testo_sae);
     SetWindowTextW(G.tab, testo);
     InvalidateRect(G.tab, NULL, FALSE);
 
-    wchar_t titolo[512] = L"Sonda · dentro i modelli Qwen";
+    wchar_t titolo[512]; wcscpy(titolo, TR(L"Sonda · dentro i modelli Qwen", L"Sonda · inside Qwen models"));
     if (G.disp_modello >= SU_CPU) {
         wchar_t *tipo = W(motore_calcolo(G.m));
         swprintf(titolo, 512, L"Sonda · %ls%ls", tipo,
-                 G.disp_sae == SU_GPU ? L" · SAE su CUDA" : G.disp_sae == SU_CPU ? L" · SAE su CPU" : L"");
+                 G.disp_sae == SU_GPU ? TR(L" · SAE su CUDA", L" · SAE on CUDA") : G.disp_sae == SU_CPU ? TR(L" · SAE su CPU", L" · SAE on CPU") : L"");
         free(tipo);
     }
     SetWindowTextW(G.win, titolo);
@@ -1343,7 +1349,7 @@ static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         RECT sae = {rc.right - px(208), 0, rc.right, rc.bottom - px(6)};
         RECT modello = {sae.left - px(G.disp_modello == MISTO ? 356 : 242), 0, sae.left - px(6), sae.bottom};
-        disegna_dispositivo(dc, modello, L"Modello", testo_modello, G.disp_modello);
+        disegna_dispositivo(dc, modello, TR(L"Modello", L"Model"), testo_modello, G.disp_modello);
         disegna_dispositivo(dc, sae, L"SAE", testo_sae, G.disp_sae);
         RECT riga = {0, rc.bottom - px(3), rc.right, rc.bottom};
         HBRUSH br = CreateSolidBrush(COLORI_SCHEDE[G.pagina]); FillRect(dc, &riga, br); DeleteObject(br);
@@ -1379,9 +1385,9 @@ static void riempi_strati(void) {
     for (int s = 0; s < v->strati; s++) {
         char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok);
         wchar_t b[96];
-        if (ok) swprintf(b, 96, L"Strato %d · pronto", s);
-        else if (v->gb_strato < 1) swprintf(b, 96, L"Strato %d · da scaricare (%.0f MB)", s, v->gb_strato * 1000);
-        else { swprintf(b, 96, L"Strato %d · da scaricare (%.2f GB)", s, v->gb_strato); virgola(b); }
+        if (ok) swprintf(b, 96, TR(L"Strato %d · pronto", L"Layer %d · ready"), s);
+        else if (v->gb_strato < 1) swprintf(b, 96, TR(L"Strato %d · da scaricare (%.0f MB)", L"Layer %d · to download (%.0f MB)"), s, v->gb_strato * 1000);
+        else { swprintf(b, 96, TR(L"Strato %d · da scaricare (%.2f GB)", L"Layer %d · to download (%.2f GB)"), s, v->gb_strato); virgola(b); }
         SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b);
     }
     SendMessageW(G.cb_strato, CB_SETCURSEL, G.strato, 0);
@@ -1392,8 +1398,8 @@ static void riempi_modelli(void) {
         char p[MAX_PATH]; int ok = percorso_modello(i, p, sizeof p);
         wchar_t b[160];
         if (ok) { swprintf(b, 160, L"%hs · %.1f GB", CAT[i].nome, dimensione(p) / 1e9); virgola(b); }
-        else if (CAT[i].dl_url) { swprintf(b, 160, L"%hs · da scaricare (%.1f GB)", CAT[i].nome, CAT[i].dl_byte / 1e9); virgola(b); }
-        else swprintf(b, 160, L"%hs · manca il file", CAT[i].nome);
+        else if (CAT[i].dl_url) { swprintf(b, 160, TR(L"%hs · da scaricare (%.1f GB)", L"%hs · to download (%.1f GB)"), CAT[i].nome, CAT[i].dl_byte / 1e9); virgola(b); }
+        else swprintf(b, 160, TR(L"%hs · manca il file", L"%hs · file missing"), CAT[i].nome);
         SendMessageW(G.cb_modello, CB_ADDSTRING, 0, (LPARAM)b);
     }
     int selezione = G.modello_in_coda >= 0 ? G.modello_in_coda : G.modello_scelto ? G.modello : -1;
@@ -1419,10 +1425,10 @@ static void aggiorna_tasti(void) {
     EnableWindow(G.cb_strato, G.modello_scelto && !occ); EnableWindow(G.tutte, pronto);
     EnableWindow(G.salva, pronto); EnableWindow(G.etichetta, pronto);
     EnableWindow(G.bt_tutti, G.modello_scelto && !dl && !in_coda); EnableWindow(G.bt_annulla, dl);
-    SetWindowTextW(G.bt_modello, in_coda ? L"Cambio in coda" :
-                   lavoro_attivo == lav_carica ? L"Caricamento…" :
-                   G.disp_modello >= SU_CPU ? L"Caricato" :
-                   locale || !G.modello_scelto ? L"Carica modello" : L"Scarica il modello");
+    SetWindowTextW(G.bt_modello, in_coda ? TR(L"Cambio in coda", L"Switch queued") :
+                   lavoro_attivo == lav_carica ? TR(L"Caricamento…", L"Loading…") :
+                   G.disp_modello >= SU_CPU ? TR(L"Caricato", L"Loaded") :
+                   locale || !G.modello_scelto ? TR(L"Carica modello", L"Load model") : TR(L"Scarica il modello", L"Download model"));
     EnableWindow(G.bt_modello, G.modello_scelto && !occ && !pronto && !dl && (locale || CAT[G.modello].dl_url));
     ShowWindow(G.barra, dl ? SW_SHOW : SW_HIDE);
     disponi();
@@ -1455,26 +1461,20 @@ static void crea_font(void) {
     SendMessageW(G.titolo1, WM_SETFONT, (WPARAM)G.font_b, TRUE);
 }
 
-static const wchar_t *ESEMPIO_A =
-    L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\n"
-    L"Che nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\n"
-    L"Ugh, it crashed again for the third time today.";
-static const wchar_t *ESEMPIO_B =
-    L"Sono tranquillo, funziona tutto.\r\nHo provato una volta ed e' andato subito, perfetto.\r\n"
-    L"Che bello, la stampante ha stampato al primo colpo.\r\nI'm calm, everything works and I'm happy with it.\r\n"
-    L"It ran smoothly again for the third time today.";
+#define ESEMPIO_A TR(L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\nChe nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\nUgh, it crashed again for the third time today.", L"I'm so frustrated, nothing works and I've tried everything.\r\nI tried a thousand times and it keeps failing, enough!\r\nUgh, the printer is jammed again.\r\nThis is driving me crazy, it never works.\r\nUgh, it crashed again for the third time today.")
+#define ESEMPIO_B TR(L"Sono tranquillo, funziona tutto.\r\nHo provato una volta ed e' andato subito, perfetto.\r\nChe bello, la stampante ha stampato al primo colpo.\r\nI'm calm, everything works and I'm happy with it.\r\nIt ran smoothly again for the third time today.", L"I'm calm, everything works and I'm happy with it.\r\nI tried once and it worked right away, perfect.\r\nGreat, the printer printed on the first try.\r\nThis is so relaxing, it always works.\r\nIt ran smoothly again for the third time today.")
 
 static void crea_controlli(void) {
     G.tab = CreateWindowExW(0, L"SondaSchede", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, G.win, (HMENU)ID_TAB, G.ist, NULL);
 
-    lbl_modello = etichetta_statica(L"Modello", -1);
+    lbl_modello = etichetta_statica(TR(L"Modello", L"Model"), -1);
     G.cb_modello = crea(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_MODELLO, -1);
-    SendMessageW(G.cb_modello, CB_SETCUEBANNER, 0, (LPARAM)L"Scegli un modello…");
-    lbl_strato = etichetta_statica(L"Strato", -1);
+    SendMessageW(G.cb_modello, CB_SETCUEBANNER, 0, (LPARAM)TR(L"Scegli un modello…", L"Choose a model…"));
+    lbl_strato = etichetta_statica(TR(L"Strato", L"Layer"), -1);
     G.cb_strato = crea(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_STRATO, -1);
-    G.bt_modello = crea(L"BUTTON", L"Scarica il modello", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_MODELLO, -1);
-    G.bt_tutti = crea(L"BUTTON", L"Scarica tutti gli strati", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_TUTTI, -1);
-    G.bt_annulla = crea(L"BUTTON", L"Annulla", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ANNULLA, -1);
+    G.bt_modello = crea(L"BUTTON", TR(L"Scarica il modello", L"Download model"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_MODELLO, -1);
+    G.bt_tutti = crea(L"BUTTON", TR(L"Scarica tutti gli strati", L"Download all layers"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SCARICA_TUTTI, -1);
+    G.bt_annulla = crea(L"BUTTON", TR(L"Annulla", L"Cancel"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ANNULLA, -1);
     G.barra = crea(PROGRESS_CLASSW, L"", 0, 0, ID_BARRA, -1);
     SendMessageW(G.barra, PBM_SETRANGE32, 0, 1000);
     G.stato = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_STATO, -1);
@@ -1482,72 +1482,73 @@ static void crea_controlli(void) {
     // 1. cosa si accende
     G.testo = crea(L"EDIT", L"",
                    ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TESTO, 0);
-    lbl_quante = etichetta_statica(L"Max feature", 0);
+    lbl_quante = etichetta_statica(TR(L"Max feature", L"Max features"), 0);
     G.quante = crea(L"EDIT", L"50", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE, 0);
     SendMessageW(G.quante, EM_SETLIMITTEXT, 5, 0);
-    G.analizza = crea(L"BUTTON", L"Analizza", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, ID_ANALIZZA, 0);
+    G.analizza = crea(L"BUTTON", TR(L"Analizza", L"Analyze"), BS_DEFPUSHBUTTON | WS_TABSTOP, 0, ID_ANALIZZA, 0);
     G.calore = crea(L"SondaCalore", L"", 0, WS_EX_CLIENTEDGE, ID_CALORE, 0);
-    G.titolo1 = crea(L"STATIC", L"Feature più forti nella frase", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_TITOLO1, 0);
-    G.estendi = crea(L"BUTTON", L"Mostra tutte", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ESTENDI, 0);
+    G.titolo1 = crea(L"STATIC", TR(L"Feature più forti nella frase", L"Strongest features in the sentence"), SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_TITOLO1, 0);
+    G.estendi = crea(L"BUTTON", TR(L"Mostra tutte", L"Show all"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ESTENDI, 0);
     EnableWindow(G.estendi, FALSE);
     G.lista1 = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_LISTA1, 0);
     G.esempi1 = crea(L"SondaEsempi", L"", 0, WS_EX_CLIENTEDGE, ID_ESEMPI1, 0);
     SetWindowLongPtrW(G.esempi1, GWLP_USERDATA, (LONG_PTR)&G.es1);
-    { const wchar_t *t[] = {L"feature", L"picco", L"sul token", L"token accesi", L"etichetta"}; int l[] = {70, 60, 90, 90, 260}; lv_colonne(G.lista1, t, l, 5); }
+    { const wchar_t *t[] = {L"feature", TR(L"picco", L"peak"), TR(L"sul token", L"on token"), TR(L"token accesi", L"tokens lit"), TR(L"etichetta", L"label")}; int l[] = {70, 60, 90, 90, 260}; lv_colonne(G.lista1, t, l, 5); }
 
     // 2. confronta
-    lbl_a = etichetta_statica(L"Gruppo A (una frase per riga)", 1);
-    lbl_b = etichetta_statica(L"Gruppo B", 1);
+    lbl_a = etichetta_statica(TR(L"Gruppo A (una frase per riga)", L"Group A (one sentence per line)"), 1);
+    lbl_b = etichetta_statica(TR(L"Gruppo B", L"Group B"), 1);
     G.gruppo_a = crea(L"EDIT", ESEMPIO_A, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_A, 1);
     G.gruppo_b = crea(L"EDIT", ESEMPIO_B, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_B, 1);
-    lbl_q2 = etichetta_statica(L"Quante per lato", 1);
+    lbl_q2 = etichetta_statica(TR(L"Quante per lato", L"How many per side"), 1);
     G.quante2 = crea(L"EDIT", L"10", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE2, 1);
-    G.confronta = crea(L"BUTTON", L"Confronta", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_CONFRONTA, 1);
+    G.confronta = crea(L"BUTTON", TR(L"Confronta", L"Compare"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_CONFRONTA, 1);
     G.lista2 = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_LISTA2, 1);
-    { const wchar_t *t[] = {L"feature", L"lato", L"differenza", L"media A", L"media B", L"etichetta"}; int l[] = {70, 80, 80, 70, 70, 300}; lv_colonne(G.lista2, t, l, 6); }
+    { const wchar_t *t[] = {L"feature", TR(L"lato", L"side"), TR(L"differenza", L"difference"), TR(L"media A", L"mean A"), TR(L"media B", L"mean B"), TR(L"etichetta", L"label")}; int l[] = {70, 80, 80, 70, 70, 300}; lv_colonne(G.lista2, t, l, 6); }
 
     // 3. steering
     lbl_prompt = etichetta_statica(L"Prompt", 2);
-    G.prompt = crea(L"EDIT", L"Oggi in pescheria ho visto", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_PROMPT, 2);
-    G.modo_f = crea(L"BUTTON", L"Feature dello SAE", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_MODO_F, 2);
+    G.prompt = crea(L"EDIT", TR(L"Oggi in pescheria ho visto", L"Today at the fish market I saw"), ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_PROMPT, 2);
+    G.modo_f = crea(L"BUTTON", TR(L"Feature dello SAE", L"SAE feature"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_MODO_F, 2);
     G.feat3 = crea(L"EDIT", L"1790", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT3, 2);
-    G.modo_ab = crea(L"BUTTON", L"Differenza A−B (scheda Confronta)", BS_AUTORADIOBUTTON, 0, ID_MODO_AB, 2);
+    G.modo_ab = crea(L"BUTTON", TR(L"Differenza A−B (scheda Confronta)", L"A−B difference (Compare tab)"), BS_AUTORADIOBUTTON, 0, ID_MODO_AB, 2);
     SendMessageW(G.modo_f, BM_SETCHECK, BST_CHECKED, 0);
-    lbl_forza = etichetta_statica(L"Forza (× lunghezza tipica)", 2);
-    G.forza = crea(L"EDIT", L"0,3", WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
-    lbl_ntok = etichetta_statica(L"Token", 2);
+    lbl_forza = etichetta_statica(TR(L"Forza (× lunghezza tipica)", L"Strength (× typical length)"), 2);
+    G.forza = crea(L"EDIT", TR(L"0,3", L"0.3"), WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
+    lbl_ntok = etichetta_statica(TR(L"Token", L"Tokens"), 2);
     G.ntok = crea(L"EDIT", L"40", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_NTOK, 2);
-    lbl_temp = etichetta_statica(L"Temperatura", 2);
+    lbl_temp = etichetta_statica(TR(L"Temperatura", L"Temperature"), 2);
     G.temp = crea(L"EDIT", L"0", WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_TEMP, 2);
-    lbl_seme = etichetta_statica(L"Seme", 2);
+    lbl_seme = etichetta_statica(TR(L"Seme", L"Seed"), 2);
     G.seme = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_SEME, 2);
-    G.genera = crea(L"BUTTON", L"Genera", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_GENERA, 2);
-    G.ferma = crea(L"BUTTON", L"Ferma", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_FERMA, -1);
+    G.genera = crea(L"BUTTON", TR(L"Genera", L"Generate"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_GENERA, 2);
+    G.ferma = crea(L"BUTTON", TR(L"Ferma", L"Stop"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_FERMA, -1);
+    G.bt_lingua = crea(L"BUTTON", TR(L"English", L"Italiano"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_LINGUA, -1);
     G.info3 = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_INFO3, 2);
-    lbl_orig = etichetta_statica(L"Originale", 2);
-    lbl_mod = etichetta_statica(L"Con steering", 2);
+    lbl_orig = etichetta_statica(TR(L"Originale", L"Original"), 2);
+    lbl_mod = etichetta_statica(TR(L"Con steering", L"With steering"), 2);
     G.orig = crea(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, ID_ORIG, 2);
     G.mod = crea(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY, WS_EX_CLIENTEDGE, ID_MOD, 2);
 
     // 4. esplora
     lbl_corpus = etichetta_statica(L"Corpus", 3);
     G.cb_corpus = crea(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, ID_CORPUS, 3);
-    G.indice_bt = crea(L"BUTTON", L"Costruisci indice", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_INDICE, 3);
-    G.suggerisci = crea(L"BUTTON", L"Suggerisci feature", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SUGGERISCI, 3);
+    G.indice_bt = crea(L"BUTTON", TR(L"Costruisci indice", L"Build index"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_INDICE, 3);
+    G.suggerisci = crea(L"BUTTON", TR(L"Suggerisci feature", L"Suggest features"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SUGGERISCI, 3);
     lbl_feat4 = etichetta_statica(L"Feature", 3);
     G.feat4 = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT4, 3);
-    G.mostra = crea(L"BUTTON", L"Mostra esempi", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_MOSTRA, 3);
+    G.mostra = crea(L"BUTTON", TR(L"Mostra esempi", L"Show examples"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_MOSTRA, 3);
     G.esempi4 = crea(L"SondaEsempi", L"", 0, WS_EX_CLIENTEDGE, ID_ESEMPI4, 3);
     SetWindowLongPtrW(G.esempi4, GWLP_USERDATA, (LONG_PTR)&G.es4);
-    lbl_et = etichetta_statica(L"La tua etichetta per questa feature", 3);
+    lbl_et = etichetta_statica(TR(L"La tua etichetta per questa feature", L"Your label for this feature"), 3);
     G.etichetta = crea(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_ETICHETTA, 3);
-    G.salva = crea(L"BUTTON", L"Salva etichetta", BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SALVA, 3);
-    lbl_sugg = etichetta_statica(L"Feature selettive", 3);
+    G.salva = crea(L"BUTTON", TR(L"Salva etichetta", L"Save label"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_SALVA, 3);
+    lbl_sugg = etichetta_statica(TR(L"Feature selettive", L"Selective features"), 3);
     G.sugg = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_SUGG, 3);
-    { const wchar_t *t[] = {L"feature", L"token accesi", L"picco", L"etichetta"}; int l[] = {70, 85, 60, 200}; lv_colonne(G.sugg, t, l, 4); }
-    lbl_tutte = etichetta_statica(L"Etichette salvate per questo modello", 3);
+    { const wchar_t *t[] = {L"feature", TR(L"token accesi", L"tokens lit"), TR(L"picco", L"peak"), TR(L"etichetta", L"label")}; int l[] = {70, 85, 60, 200}; lv_colonne(G.sugg, t, l, 4); }
+    lbl_tutte = etichetta_statica(TR(L"Etichette salvate per questo modello", L"Labels saved for this model"), 3);
     G.tutte = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TUTTE, 3);
-    { const wchar_t *t[] = {L"strato", L"feature", L"etichetta"}; int l[] = {55, 70, 300}; lv_colonne(G.tutte, t, l, 3); }
+    { const wchar_t *t[] = {TR(L"strato", L"layer"), L"feature", TR(L"etichetta", L"label")}; int l[] = {55, 70, 300}; lv_colonne(G.tutte, t, l, 3); }
 }
 
 static void metti(HWND h, int x, int y, int w, int hh) { SetWindowPos(h, NULL, x, y, w < 0 ? 0 : w, hh < 0 ? 0 : hh, SWP_NOZORDER | SWP_NOACTIVATE); }
@@ -1564,7 +1565,8 @@ static void disponi(void) {
     metti(G.cb_strato, x, y, px(250), px(400)); x += px(254);
     metti(G.bt_tutti, x, y, px(160), rh); x += px(164);
     metti(G.bt_annulla, x, y, px(70), rh);
-    metti(G.ferma, W_ - m - px(70), y, px(70), rh);
+    metti(G.bt_lingua, W_ - m - px(76), y, px(76), rh);
+    metti(G.ferma, W_ - m - px(76) - px(8) - px(70), y, px(70), rh);
     y += rh + px(6);
     int xb = G.scaricando ? px(170) : 0;
     metti(G.barra, m, y + px(4), px(160), px(12));
@@ -1652,7 +1654,7 @@ static void mostra_pagina(int p) {
 // ------------------------------------------------------------------ azioni
 static void azione_analizza(void) {
     if (!GetWindowTextLengthW(G.testo)) {
-        stato(L"Scrivi una frase da analizzare.");
+        stato(TR(L"Scrivi una frase da analizzare.", L"Write a sentence to analyze."));
         SetFocus(G.testo);
         if (G.prova) SetTimer(G.win, 1, 600, NULL);
         return;
@@ -1668,13 +1670,13 @@ static void azione_confronta(void) {
     a->strato = G.strato; a->quante = (int)numero(G.quante2, 10);
     if (a->quante < 1) a->quante = 1;
     if (a->quante > 50) a->quante = 50;
-    if (!a->na || !a->nb) { stato(L"Servono frasi in tutti e due i gruppi (una per riga)."); free(a->a); free(a->b); free(a); return; }
+    if (!a->na || !a->nb) { stato(TR(L"Servono frasi in tutti e due i gruppi (una per riga).", L"Both groups need sentences (one per line).")); free(a->a); free(a->b); free(a); return; }
     if (!avvia(lav_confronta, a)) { for (int i = 0; i < a->na; i++) free(a->a[i]); for (int i = 0; i < a->nb; i++) free(a->b[i]); free(a->a); free(a->b); free(a); }
 }
 static void azione_genera(void) {
     ArgGenera *a = calloc(1, sizeof *a);
     a->prompt = testo_u8(G.prompt);
-    if (!*a->prompt) { stato(L"Scrivi un prompt."); free(a->prompt); free(a); return; }
+    if (!*a->prompt) { stato(TR(L"Scrivi un prompt.", L"Write a prompt.")); free(a->prompt); free(a); return; }
     a->strato = G.strato; a->modo_ab = SendMessageW(G.modo_ab, BM_GETCHECK, 0, 0) == BST_CHECKED;
     a->feature = (int)numero(G.feat3, 0); a->forza = (float)numero(G.forza, 0.3);
     a->max_tok = (int)numero(G.ntok, 40); if (a->max_tok < 1) a->max_tok = 1; if (a->max_tok > 500) a->max_tok = 500;
@@ -1690,13 +1692,13 @@ static void azione_genera(void) {
 }
 static void svuota_suggerimenti(void) {
     SendMessageW(G.sugg, LVM_DELETEALLITEMS, 0, 0);
-    SetWindowTextW(lbl_sugg, L"Feature selettive");
+    SetWindowTextW(lbl_sugg, TR(L"Feature selettive", L"Selective features"));
 }
 
 static void azione_suggerisci(void) {
     carica_indice_se_serve(G.strato);
     svuota_suggerimenti();
-    if (!G.ix) { stato(L"Costruisci l'indice per questo corpus e strato."); return; }
+    if (!G.ix) { stato(TR(L"Costruisci l'indice per questo corpus e strato.", L"Build the index for this corpus and layer.")); return; }
     // Riferimento: 5-30 attivazioni sui 7701 token utili delle 544 frasi.
     // Gli indici IX1 non registravano il numero di token.
     double scala = G.ix->n_token ? G.ix->n_token / 7701.0 : 1;
@@ -1704,8 +1706,8 @@ static void azione_suggerisci(void) {
     if (minimo < 1) minimo = 1;
     if (massimo < 1) massimo = 1;
     wchar_t titolo[128];
-    if (massimo == minimo) swprintf(titolo, 128, L"Feature selettive · su %d token · per picco", minimo);
-    else swprintf(titolo, 128, L"Feature selettive · da %d a %d token accesi · per picco", minimo, massimo);
+    if (massimo == minimo) swprintf(titolo, 128, TR(L"Feature selettive · su %d token · per picco", L"Selective features · on %d tokens · by peak"), minimo);
+    else swprintf(titolo, 128, TR(L"Feature selettive · da %d a %d token accesi · per picco", L"Selective features · %d to %d tokens lit · by peak"), minimo, massimo);
     SetWindowTextW(lbl_sugg, titolo);
     enum { LIMITE = 40 };
     int c[LIMITE], n = 0, vive = 0;
@@ -1731,8 +1733,8 @@ static void azione_suggerisci(void) {
     }
     wchar_t token[64] = L"";
     if (G.ix->n_token) swprintf(token, 64, L" · %lld token", (long long)G.ix->n_token);
-    stato(L"Strato %d · %d %ls%ls · %d feature attive su %d · %d selettive · %d mostrate",
-          G.strato, G.ix->n_frasi, G.ix->n_frasi == 1 ? L"testo" : L"testi", token, vive, G.ix->d_sae, n, n < LIMITE ? n : LIMITE);
+    stato(TR(L"Strato %d · %d %ls%ls · %d feature attive su %d · %d selettive · %d mostrate", L"Layer %d · %d %ls%ls · %d of %d features active · %d selective · %d shown"),
+          G.strato, G.ix->n_frasi, G.ix->n_frasi == 1 ? TR(L"testo", L"text") : TR(L"testi", L"texts"), token, vive, G.ix->d_sae, n, n < LIMITE ? n : LIMITE);
 }
 static void azione_mostra(int f) {
     riempi_esempi(&G.es4, G.esempi4, G.strato, f, 20);
@@ -1745,8 +1747,8 @@ static void azione_salva(void) {
     char k[128]; chiave_etichetta(G.modello_caricato >= 0 ? G.modello_caricato : G.modello, G.strato, f, k, sizeof k);
     char *t = testo_u8(G.etichetta);
     etichette_metti(&G.et, k, t); free(t);
-    if (etichette_salva(&G.et, G.file_etichette)) stato(L"Non riesco a salvare le etichette.");
-    else { wchar_t *w = W(G.file_etichette); stato(L"Etichetta salvata in %ls", w); free(w); }
+    if (etichette_salva(&G.et, G.file_etichette)) stato(TR(L"Non riesco a salvare le etichette.", L"Could not save the labels."));
+    else { wchar_t *w = W(G.file_etichette); stato(TR(L"Etichetta salvata in %ls", L"Label saved in %ls"), w); free(w); }
     aggiorna_etichette_tutte();
     if (G.an) riempi_lista1(0);
 }
@@ -1756,8 +1758,8 @@ static void azione_salva(void) {
 static void riempi_corpus(void) {
     HWND cb = G.cb_corpus;
     SendMessageW(cb, CB_RESETCONTENT, 0, 0);
-    ComboBox_AddString(cb, L"Frasi di esempio");
-    ComboBox_AddString(cb, L"Testo dal web");
+    ComboBox_AddString(cb, TR(L"Frasi di esempio", L"Sample sentences"));
+    ComboBox_AddString(cb, TR(L"Testo dal web", L"Text from the web"));
     int sel = !strcmp(G.corpus, "web") ? 1 : 0;
     char filtro[PERCORSO]; percorso_corpus("*", filtro);
     wchar_t *w = W(filtro);
@@ -1777,7 +1779,7 @@ static void riempi_corpus(void) {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    ComboBox_AddString(cb, L"Aggiungi i miei testi…");
+    ComboBox_AddString(cb, TR(L"Aggiungi i miei testi…", L"Add my own texts…"));
     ComboBox_SetCurSel(cb, sel);
 }
 
@@ -1788,7 +1790,7 @@ static void aggiorna_esplora(void) {
     if (!G.m || G.modello != G.modello_caricato) return;
     riempi_esempi(&G.es4, G.esempi4, G.strato, (int)numero(G.feat4, 0), INDICE_TOP);
     if (G.ix) azione_suggerisci();
-    else stato(L"Premi «Costruisci indice» per esplorare questo corpus allo strato %d.", G.strato);
+    else stato(TR(L"Premi «Costruisci indice» per esplorare questo corpus allo strato %d.", L"Press «Build index» to explore this corpus at layer %d."), G.strato);
 }
 
 static void cambia_corpus(const char *id) {
@@ -1797,7 +1799,7 @@ static void cambia_corpus(const char *id) {
     riempi_corpus();
     if (G.an && G.m) riempi_esempi(&G.es1, G.esempi1, G.an->strato, G.feat_sel, 12);
     aggiorna_esplora();
-    if (!G.m) stato(L"Corpus pronto. Scegli un modello per costruire l'indice.");
+    if (!G.m) stato(TR(L"Corpus pronto. Scegli un modello per costruire l'indice.", L"Corpus ready. Choose a model to build the index."));
 }
 
 static void scegli_corpus(void) {
@@ -1808,12 +1810,12 @@ static void scegli_corpus(void) {
         OPENFILENAMEW of = {sizeof of};
         of.hwndOwner = G.win; of.nMaxFile = 65536;
         of.lpstrFile = calloc(of.nMaxFile, sizeof(wchar_t));
-        of.lpstrTitle = L"Scegli uno o più file per il nuovo corpus";
-        of.lpstrFilter = L"File di testo (*.txt)\0*.txt\0";
+        of.lpstrTitle = TR(L"Scegli uno o più file per il nuovo corpus", L"Choose one or more files for the new corpus");
+        of.lpstrFilter = TR(L"File di testo (*.txt)\0*.txt\0", L"Text files (*.txt)\0*.txt\0");
         of.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
         if (GetOpenFileNameW(&of)) {
             if (avvia(lav_importa, of.lpstrFile)) return;
-        } else if (CommDlgExtendedError()) stato(L"Impossibile aprire la selezione. Prova con meno file.");
+        } else if (CommDlgExtendedError()) stato(TR(L"Impossibile aprire la selezione. Prova con meno file.", L"Could not open the selection. Try fewer files."));
         free(of.lpstrFile);
     } else if (i == 1) {
         char p[PERCORSO], fonti[PERCORSO];
@@ -1845,8 +1847,8 @@ static void azzera_risultati(void) {
     InvalidateRect(G.esempi1, NULL, FALSE);
     ListView_DeleteAllItems(G.lista1);
     ListView_DeleteAllItems(G.lista2);
-    SetWindowTextW(G.titolo1, L"Feature più forti nella frase");
-    SetWindowTextW(G.estendi, L"Mostra tutte");
+    SetWindowTextW(G.titolo1, TR(L"Feature più forti nella frase", L"Strongest features in the sentence"));
+    SetWindowTextW(G.estendi, TR(L"Mostra tutte", L"Show all"));
     EnableWindow(G.estendi, FALSE);
     EnableWindow(G.quante, TRUE);
     SetWindowTextW(G.info3, L""); SetWindowTextW(G.orig, L""); SetWindowTextW(G.mod, L"");
@@ -1862,8 +1864,8 @@ static void cambia_modello(int mod) {
         int coda = G.modello_scelto && mod == G.modello ? -1 : mod;
         if (coda == G.modello_in_coda) return;
         G.modello_in_coda = coda;
-        if (coda < 0) stato(L"Cambio annullato. Continua il lavoro in corso.");
-        else stato(L"Al termine del lavoro passerò a %hs.", CAT[mod].nome);
+        if (coda < 0) stato(TR(L"Cambio annullato. Continua il lavoro in corso.", L"Switch cancelled. The current job goes on."));
+        else stato(TR(L"Al termine del lavoro passerò a %hs.", L"When the current job ends I'll switch to %hs."), CAT[mod].nome);
         aggiorna_tasti();
         return;
     }
@@ -1878,9 +1880,9 @@ static void cambia_modello(int mod) {
     swprintf(b, 16, L"%d", G.strato); ini_scrivi(L"strato", b);
     char p[MAX_PATH];
     if (!percorso_modello(mod, p, sizeof p)) {
-        stato(L"%hs non è sul PC. Premi «Scarica il modello».", CAT[mod].nome);
+        stato(TR(L"%hs non è sul PC. Premi «Scarica il modello».", L"%hs is not on this PC. Press «Download model»."), CAT[mod].nome);
     } else if (G.m && G.modello_caricato == mod) {
-        stato(L"%hs pronto.", CAT[mod].nome);
+        stato(TR(L"%hs pronto.", L"%hs ready."), CAT[mod].nome);
     } else if (avvia(lav_carica, (void *)(intptr_t)mod)) return;
     sincronizza_dispositivi();
     aggiorna_etichette_tutte();
@@ -1947,6 +1949,20 @@ static void prova_avvia(void) {
 static void prova_fine(void) { if (G.prova) SetTimer(G.win, 1, 600, NULL); }
 
 // ------------------------------------------------------------------ messaggi
+static void cambia_lingua(void) {
+    if (G.occupato || G.scaricando) {
+        stato(TR(L"Aspetta che finisca il lavoro in corso, poi cambia lingua.", L"Wait for the current job to finish, then switch language."));
+        return;
+    }
+    ini_scrivi(L"lingua", pt_inglese ? L"it" : L"en");
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
+    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
+    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        DestroyWindow(G.win);
+    }
+}
+
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: G.win = h; return 0;
@@ -2024,17 +2040,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_SCARICA_TUTTI: {
             const Voce *v = &CAT[G.modello];
             int mancano = 0; for (int s = 0; s < v->strati; s++) { char p[MAX_PATH]; int ok; percorso_sae(G.modello, s, p, sizeof p, &ok); mancano += !ok; }
-            if (!mancano) { stato(L"Tutti gli strati di %hs sono già scaricati.", v->nome); return 0; }
-            wchar_t q[400]; swprintf(q, 400, L"Scaricare lo SAE di %d strati di %hs? Sono circa %.1f GB (il modello non serve riscaricarlo).", mancano, v->nome, mancano * v->gb_strato);
+            if (!mancano) { stato(TR(L"Tutti gli strati di %hs sono già scaricati.", L"All layers of %hs are already downloaded."), v->nome); return 0; }
+            wchar_t q[400]; swprintf(q, 400, TR(L"Scaricare lo SAE di %d strati di %hs? Sono circa %.1f GB (il modello non serve riscaricarlo).", L"Download the SAE for %d layers of %hs? About %.1f GB (the model itself is not downloaded again)."), mancano, v->nome, mancano * v->gb_strato);
             virgola(q);
-            if (MessageBoxW(h, q, L"Scarica tutti", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) avvia_download(1);
+            if (MessageBoxW(h, q, TR(L"Scarica tutti", L"Download all"), MB_OKCANCEL | MB_ICONQUESTION) == IDOK) avvia_download(1);
             return 0;
         }
         case ID_ANNULLA: G.ferma_download = 1; return 0;
+        case ID_LINGUA: cambia_lingua(); return 0;
         case ID_FERMA:
             G.ferma_lavoro = 1;
             EnableWindow(G.ferma, FALSE);
-            stato(L"Interruzione in corso…");
+            stato(TR(L"Interruzione in corso…", L"Stopping…"));
             return 0;
         case ID_ANALIZZA: azione_analizza(); return 0;
         case ID_CONFRONTA: azione_confronta(); return 0;
@@ -2108,7 +2125,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         wchar_t a[32], b[32], c[32];
         swprintf(a, 32, L"%.2f", an->s_modello); virgola(a); swprintf(b, 32, L"%.2f", an->s_sae); virgola(b);
         swprintf(c, 32, L"%.1f%%", an->materia_oscura * 100); virgola(c);
-        stato(L"%d token · modello %ls s · SAE %ls s · materia oscura (varianza che lo SAE non spiega) %ls", an->n, a, b, c);
+        stato(TR(L"%d token · modello %ls s · SAE %ls s · materia oscura (varianza che lo SAE non spiega) %ls", L"%d tokens · model %ls s · SAE %ls s · dark matter (variance the SAE does not explain) %ls"), an->n, a, b, c);
         prova_fine();
         return 0;
     }
@@ -2121,9 +2138,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             swprintf(a, 16, L"%d", r->f); swprintf(d, 32, L"%.3f", r->diff); swprintf(x, 32, L"%.3f", r->ma); swprintf(y, 32, L"%.3f", r->mb);
             virgola(d); virgola(x); virgola(y);
             const char *e = etichetta_di(c->strato, r->f); wchar_t *we = W(e ? e : "");
-            lv_riga(G.lista2, i, r->f, 6, a, r->lato ? L"più in B" : L"più in A", d, x, y, we); free(we);
+            lv_riga(G.lista2, i, r->f, 6, a, r->lato ? TR(L"più in B", L"more in B") : TR(L"più in A", L"more in A"), d, x, y, we); free(we);
         }
-        stato(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", c->strato);
+        stato(TR(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", L"Comparison done at layer %d: on top the features that fire more in A, below those that fire more in B."), c->strato);
         free(c->r); free(c);
         prova_fine();
         return 0;
@@ -2142,7 +2159,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_FINE_GENERA:
         SetWindowTextW(G.info3, (wchar_t *)lp); free((void *)lp);
-        stato(G.ferma_lavoro ? L"Generazione fermata." : L"Fatto: a sinistra il modello com'è, a destra con lo steering.");
+        stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") : TR(L"Fatto: a sinistra il modello com'è, a destra con lo steering.", L"Done: on the left the model as it is, on the right with steering."));
         prova_fine();
         return 0;
     case WM_CORPUS:
@@ -2192,9 +2209,11 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&ic);
+    int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i + 1 < argc; i++)
+        if (!wcscmp(argv[i], L"--lingua")) { G.lingua_forzata = 1; pt_inglese = !wcscmp(argv[i + 1], L"en"); }
     configura();
     int carica_subito = 0;
-    int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
         else if (!wcscmp(argv[i], L"--foto")) wcsncpy(G.foto, argv[++i], MAX_PATH - 1);
@@ -2207,6 +2226,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
             if (strcmp(u, "esempi")) snprintf(G.corpus, sizeof G.corpus, "%s", u);
             free(u);
         }
+        else if (!wcscmp(argv[i], L"--lingua")) i++;
         else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
         else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
         else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
@@ -2229,7 +2249,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     RegisterClassExW(&w2);
 
     HDC dc = GetDC(NULL); G.S = GetDeviceCaps(dc, LOGPIXELSX) / 96.0; ReleaseDC(NULL, dc);
-    HWND h = CreateWindowExW(G.prova ? WS_EX_TOOLWINDOW : 0, L"Sonda", L"Sonda · dentro i modelli Qwen", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    HWND h = CreateWindowExW(G.prova ? WS_EX_TOOLWINDOW : 0, L"Sonda", TR(L"Sonda · dentro i modelli Qwen", L"Sonda · inside Qwen models"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              G.prova ? -6000 : CW_USEDEFAULT, G.prova ? 0 : CW_USEDEFAULT, px(1320), px(820), NULL, NULL, ist, NULL);
     G.S = GetDpiForWindow(h) / 96.0;
     crea_controlli();
@@ -2240,24 +2260,24 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     disponi();
     SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
-    else if (G.prova) SetWindowTextW(G.testo, L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.");
+    else if (G.prova) SetWindowTextW(G.testo, TR(L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.", L"Today at the market bluefin tuna cost 38 euros a kilo, crazy."));
     if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
     ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : mostra);
     UpdateWindow(h);
     char p[MAX_PATH];
     if (!G.modello_scelto) {
-        stato(L"Scegli un modello dal menu in alto per iniziare.");
+        stato(TR(L"Scegli un modello dal menu in alto per iniziare.", L"Choose a model from the menu at the top to start."));
         SetFocus(G.cb_modello);
     }
     else if (!carica_subito) {
         stato(percorso_modello(G.modello, p, sizeof p)
-              ? L"Premi «Carica modello» per usare l'ultima scelta oppure scegli un altro modello."
-              : L"Premi «Scarica il modello» oppure scegli un altro modello.");
+              ? TR(L"Premi «Carica modello» per usare l'ultima scelta oppure scegli un altro modello.", L"Press «Load model» to use your last choice, or choose another model.")
+              : TR(L"Premi «Scarica il modello» oppure scegli un altro modello.", L"Press «Download model» or choose another model."));
         SetFocus(G.bt_modello);
     }
     else if (percorso_modello(G.modello, p, sizeof p)) avvia(lav_carica, (void *)(intptr_t)G.modello);
     else if (G.prova == 5) prova_avvia();
-    else stato(L"Scegli un modello. I file .gguf vanno nella cartella dei modelli (impostata in sonda.ini).");
+    else stato(TR(L"Scegli un modello. I file .gguf vanno nella cartella dei modelli (impostata in sonda.ini).", L"Choose a model. The .gguf files go in the models folder (set in sonda.ini)."));
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0)) {

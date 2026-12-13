@@ -135,20 +135,20 @@ int corpus_importa(const char **file, int n_file, const char *destinazione, cons
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.%08x.part", destinazione, (unsigned)(pt_adesso() * 1e6));
     FILE *o = pt_fopen(tmp, "wb");
-    if (!o) { snprintf(errore, n_errore, "non riesco a scrivere il corpus"); return -1; }
+    if (!o) { snprintf(errore, n_errore, TR("non riesco a scrivere il corpus", "cannot write the corpus")); return -1; }
     int pezzi = 0;
     for (int i = 0; i < n_file; i++) {
         if (stop && *stop) break;
         FILE *f = pt_fopen(file[i], "rb");
-        if (!f) { snprintf(errore, n_errore, "non riesco ad aprire il file %d", i+1); goto errore_file; }
+        if (!f) { snprintf(errore, n_errore, TR("non riesco ad aprire il file %d", "cannot open file %d"), i+1); goto errore_file; }
         int64_t l = pt_dimensione(file[i]);
         if (!l) { fclose(f); continue; }
         if (l < 0 || l > (200LL << 20)) {
-            fclose(f); snprintf(errore, n_errore, "file %d non leggibile o oltre 200 MiB", i+1); goto errore_file;
+            fclose(f); snprintf(errore, n_errore, TR("file %d non leggibile o oltre 200 MiB", "file %d unreadable or over 200 MiB"), i+1); goto errore_file;
         }
         char *b = malloc(l); size_t r = b ? fread(b, 1, l, f) : 0; fclose(f);
         if (r != (size_t)l) {
-            free(b); snprintf(errore, n_errore, "lettura incompleta del file %d", i+1); goto errore_file;
+            free(b); snprintf(errore, n_errore, TR("lettura incompleta del file %d", "file %d was read only in part"), i+1); goto errore_file;
         }
         char *u = in_utf8(b, r); free(b);
         int n; char **v = corpus_pezzi(u, &n); free(u);
@@ -156,12 +156,12 @@ int corpus_importa(const char **file, int n_file, const char *destinazione, cons
         pezzi += n;
         corpus_libera(v, n);
     }
-    if (stop && *stop) { snprintf(errore, n_errore, "operazione annullata"); goto errore_file; }
-    if (!pezzi) { snprintf(errore, n_errore, "nei file scelti non c'è testo"); goto errore_file; }
+    if (stop && *stop) { snprintf(errore, n_errore, TR("operazione annullata", "cancelled")); goto errore_file; }
+    if (!pezzi) { snprintf(errore, n_errore, TR("nei file scelti non c'è testo", "the chosen files contain no text")); goto errore_file; }
     int ok = !ferror(o);
     // senza sovrascrivere un corpus che c'e' gia'
     if (!fclose(o) && ok && !pt_esiste(destinazione) && pt_rinomina(tmp, destinazione) == 0) return 0;
-    snprintf(errore, n_errore, "non riesco a salvare il nuovo corpus");
+    snprintf(errore, n_errore, TR("non riesco a salvare il nuovo corpus", "cannot save the new corpus"));
     pt_cancella(tmp); return -1;
 errore_file:
     fclose(o); pt_cancella(tmp); return -1;
@@ -186,6 +186,9 @@ static const Fonte FONTI[] = {
     {"codice Python",     "codeparrot/codeparrot-clean-valid", "default", "content", "licenze dei singoli file (MIT, Apache, ...)", 61373LL, 5, 10, 20, 1},
 };
 #define N_FONTI (int)(sizeof FONTI / sizeof FONTI[0])
+static const char *NOMI_EN[] = {"Italian web", "Italian Wikipedia", "English web", "English Wikipedia",
+                                "French web", "Spanish web", "German web", "Python code"};
+#define NOME(F) TR((F)->nome, NOMI_EN[(F) - FONTI])
 #define MIN_TESTO 300
 
 // Ripulisce un documento: niente righe vuote (diventa un solo blocco), al massimo CORPUS_MAX_PEZZO byte.
@@ -236,14 +239,14 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
     snprintf(tmp, sizeof tmp, "%s.json", destinazione);
     snprintf(part, sizeof part, "%s.part", destinazione);
     FILE *o = pt_fopen(part, "wb");
-    if (!o) { snprintf(errore, n_errore, "non riesco a scrivere %s", part); return -1; }
+    if (!o) { snprintf(errore, n_errore, TR("non riesco a scrivere %s", "cannot write %s"), part); return -1; }
     int fatti = 0, testi = 0, esito = 0;
     int per_fonte[N_FONTI] = {0};
     for (int fi = 0; fi < N_FONTI && !esito; fi++) {
         const Fonte *F = &FONTI[fi];
         char chiave[64]; snprintf(chiave, sizeof chiave, "\"%s\":\"", F->campo);
         for (int r = 0; r < F->richieste && !esito; r++) {
-            if (prog && prog(fatti, totale, F->nome, ud)) { esito = 1; break; }
+            if (prog && prog(fatti, totale, NOME(F), ud)) { esito = 1; break; }
             long long off = (long long)((r + 0.5) * (double)F->righe / F->richieste);
             if (off + F->chiedi > F->righe) off = F->righe - F->chiedi;
             char url[512];
@@ -258,11 +261,11 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
                 if (s == 1) break;
                 if (s != 0) pt_dormi(1500);
             }
-            if (s != 0) { esito = s == 1 ? 1 : -1; snprintf(errore, n_errore, "%s: %s", F->nome, err); break; }
+            if (s != 0) { esito = s == 1 ? 1 : -1; snprintf(errore, n_errore, "%s: %s", NOME(F), err); break; }
             char *j = leggi_file(tmp, NULL);
             pt_cancella(tmp);
-            if (!j) { esito = -1; snprintf(errore, n_errore, "%s: risposta vuota", F->nome); break; }
-            if (!strstr(j, "\"rows\"")) { esito = -1; snprintf(errore, n_errore, "%s: risposta inattesa dall'API", F->nome); free(j); break; }
+            if (!j) { esito = -1; snprintf(errore, n_errore, TR("%s: risposta vuota", "%s: empty answer"), NOME(F)); break; }
+            if (!strstr(j, "\"rows\"")) { esito = -1; snprintf(errore, n_errore, TR("%s: risposta inattesa dall'API", "%s: unexpected answer from the API"), NOME(F)); free(j); break; }
             int presi = 0;
             const char *p = j;
             while (presi < F->tieni && (p = strstr(p, "\"row\":{"))) {
@@ -285,7 +288,7 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
     }
     int scritto = !ferror(o);
     if ((fclose(o) || !scritto || !testi) && !esito) {
-        snprintf(errore, n_errore, "corpus vuoto o scrittura incompleta"); esito = -1;
+        snprintf(errore, n_errore, TR("corpus vuoto o scrittura incompleta", "empty corpus or incomplete write")); esito = -1;
     }
     if (!esito && prog && prog(totale, totale, "salvataggio", ud)) esito = 1;
     if (esito) { pt_cancella(part); return esito; }
@@ -304,9 +307,9 @@ int corpus_scarica_web(const char *destinazione, const char *file_fonti, CorpusP
             salvato = fclose(f) == 0 && ok;
             if (!salvato) pt_cancella(file_fonti);
         }
-        if (!salvato) { pt_cancella(part); snprintf(errore, n_errore, "non riesco a salvare le fonti"); return -1; }
+        if (!salvato) { pt_cancella(part); snprintf(errore, n_errore, TR("non riesco a salvare le fonti", "cannot save the sources")); return -1; }
     }
-    if (pt_rinomina(part, destinazione)) { pt_cancella(part); snprintf(errore, n_errore, "non riesco a salvare il corpus"); return -1; }
+    if (pt_rinomina(part, destinazione)) { pt_cancella(part); snprintf(errore, n_errore, TR("non riesco a salvare il corpus", "cannot save the corpus")); return -1; }
     if (prog) prog(totale, totale, "fatto", ud);
     return 0;
 }

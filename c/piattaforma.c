@@ -1,5 +1,7 @@
 #include "piattaforma.h"
 
+int pt_inglese = 0;
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -146,6 +148,7 @@ int pt_cartella_exe(char *out, size_t n) {
 }
 void pt_oggi(int *g, int *m, int *a) { SYSTEMTIME st; GetLocalTime(&st); *g = st.wDay; *m = st.wMonth; *a = st.wYear; }
 void pt_debug(const char *s) { OutputDebugStringA(s); }
+int pt_sistema_italiano(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_ITALIAN; }
 
 int pt_mappa(const char *percorso, PtMappa *m) {
     memset(m, 0, sizeof *m);
@@ -228,6 +231,11 @@ int pt_cartella_exe(char *out, size_t n) {
 }
 void pt_oggi(int *g, int *m, int *a) { time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); *g = tm.tm_mday; *m = tm.tm_mon + 1; *a = tm.tm_year + 1900; }
 void pt_debug(const char *s) { if (getenv("SONDA_DEBUG")) fputs(s, stderr); }
+int pt_sistema_italiano(void) {
+    const char *v[] = {getenv("LC_ALL"), getenv("LC_MESSAGES"), getenv("LANG")};
+    for (int i = 0; i < 3; i++) if (v[i] && *v[i]) return !strncmp(v[i], "it", 2);
+    return 0;
+}
 
 int pt_mappa(const char *percorso, PtMappa *m) {
     memset(m, 0, sizeof *m);

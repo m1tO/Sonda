@@ -1,6 +1,37 @@
 # Sonda
 
-**Sonda 1.7** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 elaborano un testo. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
+*[English](#english) · [Italiano](#italiano)*
+
+## English
+
+**Sonda** is a Windows x64 app for looking inside Qwen3 language models. Type a sentence and see which
+features of a sparse autoencoder (SAE) light up on each token; compare two groups of sentences; steer the
+model by adding a feature's direction while it writes; browse the strongest examples of any feature on a
+built-in corpus, a sample of web text, or your own text files. It is written in C on top of llama.cpp and
+uses the [Qwen-Scope](https://huggingface.co/Qwen) SAEs. Everything runs locally, on the CPU or on a
+compatible NVIDIA GPU. The interface is in English or Italian (it follows the Windows language; the button
+at the top right switches it).
+
+**[Download Sonda-installa.exe](https://github.com/m1tO/Sonda/releases/latest/download/Sonda-installa.exe)**
+(Windows 10/11 x64, about 770 MB because the NVIDIA libraries are included). It installs for the current
+user, no admin rights needed, and runs on any Intel or AMD x86-64 processor. SmartScreen may warn that the
+program is not signed: «More info» → «Run anyway».
+
+Models and SAEs are downloaded from inside the app when you pick them: Qwen3-1.7B is 3.4 GB, each layer of
+its SAE 537 MB. Plan for about 8 GB of RAM for the 1.7B, 16 GB for the compressed 8B, 32 GB for the 8B and
+the 30B-A3B.
+
+**A first try:** pick Qwen3-1.7B-Base and layer 14, press *Load model*, type a sentence in *What lights up*
+and press *Analyze*. Click a token to see everything that fires on it. Then in *Steering* try feature 1790
+with the prompt «Today at the fish market I saw». Feature numbers only mean something for one model, layer
+and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 15.
+
+A Linux version is in progress: the engine already builds and runs on Linux (`c/compila_linux.sh`).
+MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and data it downloads.
+
+## Italiano
+
+**Sonda 1.8** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia col tasto in alto a destra. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
 
 ## Scaricala
 
