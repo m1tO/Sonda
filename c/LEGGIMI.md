@@ -21,13 +21,16 @@ Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare i
 
 ## Cosa si accende
 
-Scrivi il testo nel campo inizialmente vuoto e premi **Analizza**.
+Scrivi il testo nella casella in alto (vuota, dice in grigio «Scrivi qui la frase da analizzare») e premi **Analizza**.
 La lista mostra le 50 feature più forti della frase e il numero
 totale di feature attive. Ogni feature compare una volta, con la sua intensità massima.
 Il primo token è escluso dal riepilogo delle frasi con più token.
 
 - **Mostra tutte** espande la lista senza ripetere l'analisi. **Prime 50** la richiude.
 - **Max feature** cambia subito il numero di righe del riepilogo.
+- **Cerca** (accanto al titolo della lista) filtra le feature accese: solo cifre = id che comincia così
+  (`17` trova 1790, 17477…), altrimenti un pezzo del nome. Cerca fra tutte le feature attive, non solo
+  fra le prime 50, e sceglie da sola la prima trovata.
 - Clicca un token nella frase per vedere tutte le sue attivazioni positive, fino a 50,
   anche quelle assenti dal riepilogo. Scorri la lista per vedere le più deboli.
   Clicca di nuovo lo stesso token o premi **Torna alla frase** per tornare al riepilogo.
@@ -263,9 +266,10 @@ più forte del token scelto, `q` esce. Anche il mouse: clic su un token o su una
 ## Prova senza aprire finestre
 
 `Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S] [--testo "..."] [--feature F] [--modelli cartella] [--corpus nome]`
-la finestra sta fuori dallo schermo, fa l'azione della scheda N (1-4; 5 = scarica il modello e poi analizza; 6 = come scegliere lo strato dal menu: scarica il suo SAE se manca),
+la finestra sta fuori dallo schermo, fa l'azione della scheda N (1-4; 5 = scarica il modello e poi analizza; 6 = come scegliere lo strato dal menu: scarica il suo SAE se manca;
+8 = fotografa la barra di caricamento a metà del modello e si chiude quando ha caricato),
 si fotografa e si chiude; il testo dei riquadri finisce in `file.bmp.txt` (la foto a volte non ridisegna un riquadro).
-`SONDA_CICLI=avx2|base` forza i cicli dello SAE, `SONDA_LOG=file` registra la generazione.
+`--cerca "testo"` scrive nella casella Cerca della prima scheda. `SONDA_CICLI=avx2|base` forza i cicli dello SAE, `SONDA_LOG=file` registra la generazione.
 
 Per la scheda 4, `--corpus` accetta `esempi`, `web` o il nome di un corpus importato senza `.txt`.
 L'indice viene creato se manca. La prova seguente mostra la feature 825 nel campione web.
@@ -285,6 +289,9 @@ python confronta_indici.py "${base}_L14.idx" "${base}_web_L14.idx"
 ```
 
 ## Comandi in alto
+
+Mentre il modello si carica, al posto della riga di stato c'è una barra con i GB letti, la percentuale
+e il tempo che manca (dal `progress_callback` di llama.cpp, `motore_avanzamento()` in `motore.h`).
 
 Scegliere uno strato dal menu ne scarica subito lo SAE, se manca (se c'è già un download in corso, parte dopo).
 «Scarica tutti gli strati» prende gli SAE di tutti gli strati del modello scelto, mai il modello.
