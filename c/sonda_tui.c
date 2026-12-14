@@ -392,7 +392,8 @@ static void disegna_frase(int x, int y, int w) {
     int spazio = w - 4, salta = cw > spazio - 1 ? cw - spazio + 1 : 0;
     const char *s = S.frase; int sk = 0; uint32_t c;
     while (*s && sk < salta) { int n = tb_utf8_char_to_unicode(&c, s); if (n <= 0) break; sk += tb_wcwidth(c); s += n; }
-    scrivi(x + 2, y + 1, spazio, TESTO, 0, s);
+    if (!S.frase[0]) scrivi(x + 2, y + 1, spazio, TENUE, 0, TR("Scrivi qui la frase da analizzare, poi premi Invio.", "Type the sentence to analyze here, then press Enter."));
+    else scrivi(x + 2, y + 1, spazio, TESTO, 0, s);
     if (S.focus == 0) tb_set_cursor(x + 2 + cw - sk, y + 1);
 }
 
@@ -407,7 +408,7 @@ static void disegna_token(int x, int y, int w, int h) {
     riquadro(x, y, w, h, S.focus == 1 ? ROSA : BORDO, TR("token", "tokens"), destra);
     S.n_tok_rett = 0;
     if (!an) {
-        scrivi(x + 2, y + 2, w - 4, TENUE, 0, TR("Scrivi una frase e premi Invio.", "Type a sentence and press Enter."));
+        scrivi(x + 2, y + 2, w - 4, TENUE, 0, TR("Qui compaiono i token della frase, colorati secondo la feature.", "The sentence's tokens show up here, tinted by the feature."));
         return;
     }
     float mx = 0;

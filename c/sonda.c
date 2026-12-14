@@ -1067,6 +1067,24 @@ static void disponi_token(HDC dc, int larghezza, int top) {
     }
 }
 
+// La casella della frase: se e' vuota ci scrive dentro, in grigio, cosa va messo li'.
+// (EM_SETCUEBANNER non funziona sugli EDIT a piu' righe, quindi lo disegniamo noi.)
+static LRESULT CALLBACK proc_casella_frase(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR dato) {
+    (void)id; (void)dato;
+    LRESULT r = DefSubclassProc(h, msg, wp, lp);
+    if (msg == WM_PAINT && GetWindowTextLengthW(h) == 0) {
+        HDC dc = GetDC(h);
+        RECT rc; SendMessageW(h, EM_GETRECT, 0, (LPARAM)&rc);
+        SelectObject(dc, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(140, 140, 140));
+        DrawTextW(dc, TR(L"Scrivi qui la frase da analizzare, poi premi «Analizza».", L"Type the sentence to analyze here, then press «Analyze»."), -1, &rc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+        ReleaseDC(h, dc);
+    }
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) InvalidateRect(h, NULL, TRUE);
+    return r;
+}
+
 static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
@@ -1079,7 +1097,7 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SelectObject(dc, G.font);
         SetTextColor(dc, RGB(110, 110, 110));
         wchar_t testa[512];
-        if (!G.an) swprintf(testa, 512, TR(L"Scrivi una frase e premi «Analizza».", L"Write a sentence and press «Analyze»."));
+        if (!G.an) swprintf(testa, 512, TR(L"Qui compaiono i token della frase, colorati in rosa secondo la feature scelta.", L"The sentence's tokens show up here, tinted pink by the chosen feature."));
         else {
             const char *e = etichetta_di(G.an->strato, G.feat_sel);
             wchar_t *we = W(e ? e : "");
@@ -1636,6 +1654,7 @@ static void crea_controlli(void) {
     // 1. cosa si accende
     G.testo = crea(L"EDIT", L"",
                    ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TESTO, 0);
+    SetWindowSubclass(G.testo, proc_casella_frase, 1, 0);
     lbl_quante = etichetta_statica(TR(L"Max feature", L"Max features"), 0);
     G.quante = crea(L"EDIT", L"50", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_QUANTE, 0);
     SendMessageW(G.quante, EM_SETLIMITTEXT, 5, 0);
