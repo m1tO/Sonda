@@ -28,8 +28,8 @@ and press *Analyze*. Click a token to see everything that fires on it. Then in *
 with the prompt «Today at the fish market I saw». Feature numbers only mean something for one model, layer
 and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 15.
 
-A Linux version is in progress: a terminal app in the style of btop (`c/sonda_tui.c`, built by
-`c/compila_linux.sh`). For now it has the *What lights up* tab, with mouse and keyboard.
+There is also a Linux terminal app in the style of btop (`c/sonda_tui.c`, built by
+`c/compila_linux.sh`) with the same four tabs, mouse and keyboard.
 MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and data it downloads.
 
 ## Italiano

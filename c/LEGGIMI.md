@@ -246,22 +246,41 @@ a rispondere. I loro SAE pesano 537 MB a strato per il 2B, 2,15 GB per il 9B, 3,
 
 Se nella cartella c'è una versione convertita da noi (f32/bf16) la app usa quella.
 
-## Versione da terminale (Linux, in corso)
+## Versione da terminale (Linux)
 
 `sonda_tui.c` è Sonda dentro un terminale, in stile btop: riquadri con gli angoli arrotondati,
-barre a quadratini, la mappa rosa dei token, la tabella delle feature con i nomi [NP] e un grafico
-a colonne della feature scelta su tutti i token. Usa [termbox2](https://github.com/termbox/termbox2)
-(un solo file, già incluso) e funziona in ogni terminale con i colori a 24 bit, anche via SSH.
-Per ora c'è la scheda «Cosa si accende».
+barre a quadratini, colori a 24 bit. Usa [termbox2](https://github.com/termbox/termbox2)
+(un solo file, già incluso) e funziona in ogni terminale moderno, anche via SSH.
+Ha le stesse quattro schede della finestra:
+
+1. **Cosa si accende**: la mappa rosa dei token, la tabella delle feature con i nomi [NP] e un grafico
+   a colonne della feature scelta su tutti i token.
+2. **Confronta**: due gruppi di frasi (una per riga) e le feature più accese in A e in B.
+3. **Steering**: originale e testo modificato uno accanto all'altro; tre modi: feature dello SAE,
+   differenza A−B (i gruppi della scheda 2), spegni la feature solo dove si accende.
+4. **Esplora feature**: corpus (frasi di esempio, testo dal web, i tuoi `.txt` in `corpus/`), indice,
+   i 12 esempi più forti, le feature selettive, la tua etichetta, il nome proposto da Qwen3-4B-Instruct
+   e le etichette salvate.
 
 ```sh
-./dist-linux/sonda                      # dati in ~/.local/share/sonda (modelli/, sae/, nomi/)
-./dist-linux/sonda --modello 4 --analizza
+./dist-linux/sonda                      # dati in ~/.local/share/sonda
+./dist-linux/sonda --dati /percorso/dati --modello 4 --analizza
+./dist-linux/sonda --scheda 4           # parte da Esplora feature
 ```
 
-Tasti: Tab passa tra frase, token e tabella; ←→ scelgono il token, ↑↓ la feature; Invio analizza;
-`m` sceglie il modello, `[` `]` cambiano strato, `d` scarica lo SAE che manca, `f` prende la feature
-più forte del token scelto, `q` esce. Anche il mouse: clic su un token o su una riga.
+Nella cartella dei dati: `modelli/`, `sae/`, `nomi/`, `indici/`, `corpus/`, `etichette.json`
+(stesso formato della finestra) e `sonda-terminale.conf` (ultimo modello, strato e corpus).
+Le frasi di esempio sono il `corpus.txt` accanto al programma.
+
+Tasti in tutte le schede: F1-F4 (o 1-4 fuori dalle caselle) cambiano scheda, F5 o Ctrl+R fanno
+l'azione della scheda (analizza, confronta, genera, costruisci indice), Ctrl+X ferma il lavoro in corso,
+Tab passa da una casella all'altra, Esc esce dalla casella, `m` sceglie il modello, `[` `]` cambiano strato,
+`d` scarica lo SAE che manca, `c` carica il modello, `q` esce (fuori dalle caselle). `v` porta la feature
+scelta in Esplora, `s` la porta in Steering. Nella scheda 1 ←→ scelgono il token, ↑↓ la feature,
+`f` prende la feature più forte del token. Nella scheda 3 ←→ scelgono il modo. Nella scheda 4 ←→
+cambiano corpus, `i` costruisce l'indice, `n` propone un nome (la prima volta chiede di scaricare
+Qwen3-4B-Instruct, 2,5 GB), Invio salva l'etichetta. Il mouse funziona ovunque: schede, caselle,
+righe e token.
 
 ## Prova senza aprire finestre
 
