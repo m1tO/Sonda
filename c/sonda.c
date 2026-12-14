@@ -72,7 +72,7 @@ typedef struct { HWND h; int pagina; } Ctl;   // pagina -1 = sempre visibile
 
 static struct {
     HINSTANCE ist;
-    HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato;
+    HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato, carica;
     HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi, cerca1;
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
     HWND prompt, modo_f, modo_ab, modo_sp, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
@@ -116,6 +116,9 @@ static struct {
     Indice *ix; int ix_modello, ix_strato;
     Etichette et;
     RigaF *sugg_righe; int n_sugg;
+    // barra del caricamento del modello: millesimi letti (-1 = prepara i contesti), dal thread che carica
+    volatile LONG carica_av; volatile LONG64 carica_byte; int carica_vis, carica_ok; double carica_t0, carica_vista, carica_fine;
+    wchar_t carica_nome[64];
     int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature, *prova_cerca;
 } G;
 
@@ -309,6 +312,8 @@ static unsigned __stdcall esegui(void *p) {
 static void aggiorna_tasti(void);
 static void lav_carica(void *arg);
 static void aggiorna_dispositivi(void);
+static void barra_carica_inizia(int mod);
+static void scatta_foto(void);
 static int avvia(Lavoro f, void *arg) {
     if (InterlockedCompareExchange(&G.occupato, 1, 0) != 0) { stato(TR(L"Aspetta: sto ancora lavorando.", L"Wait: I'm still working.")); return 0; }
     G.ferma_lavoro = 0;
@@ -321,6 +326,7 @@ static int avvia(Lavoro f, void *arg) {
     CloseHandle(h);
     lavoro_attivo = f;
     if (f == lav_carica) {
+        barra_carica_inizia((int)(intptr_t)arg);
         G.disp_modello = IN_CARICA;
         G.disp_sae = IN_ATTESA;
         aggiorna_dispositivi();
@@ -379,6 +385,7 @@ static float norma_tipica(int strato) {
 }
 
 // --- 0. carica modello
+static void su_avanza(float x, void *ud) { (void)ud; InterlockedExchange(&G.carica_av, x < 0 ? -1 : (LONG)(x * 1000)); }
 static void lav_carica(void *arg) {
     int mod = (int)(intptr_t)arg;
     char p[MAX_PATH];
@@ -389,6 +396,7 @@ static void lav_carica(void *arg) {
     }
     MEMORYSTATUSEX ms = {sizeof ms}; GlobalMemoryStatusEx(&ms);
     uint64_t serve = dimensione(p);
+    InterlockedExchange64(&G.carica_byte, (LONG64)serve);
     stato_da_thread(TR(L"Carico %hs (%.1f GB; RAM libera %.1f GB)…", L"Loading %hs (%.1f GB; free RAM %.1f GB)…"), CAT[mod].nome, serve / 1e9, ms.ullAvailPhys / 1e9);
     EnterCriticalSection(&G.cs_m);
     if (G.sae_strato >= 0) { sae_chiudi(&G.sae); G.sae_strato = -1; }
@@ -397,7 +405,9 @@ static void lav_carica(void *arg) {
     LeaveCriticalSection(&G.cs_m);
     double t0 = adesso();
     char err[512];
+    motore_avanzamento(su_avanza, NULL);
     Motore *m = motore_apri(p, err, sizeof err);
+    motore_avanzamento(NULL, NULL);
     EnterCriticalSection(&G.cs_m);
     G.m = m;
     if (m) { G.modello_caricato = mod; memset(G.norma, 0, sizeof G.norma); }
@@ -1067,6 +1077,101 @@ static void disponi_token(HDC dc, int larghezza, int top) {
     }
 }
 
+// ------------------------------------------------------------------ barra del caricamento
+// Prende il posto della riga di stato mentre il modello si carica: sfumatura rosa -> viola,
+// un riflesso che scorre, e dentro GB letti, percentuale e tempo che manca.
+#define VIOLA RGB(124, 77, 255)
+static void barra_carica_inizia(int mod) {
+    InterlockedExchange(&G.carica_av, 0); InterlockedExchange64(&G.carica_byte, 0);
+    G.carica_vis = 1; G.carica_ok = 0; G.carica_t0 = adesso(); G.carica_vista = 0; G.carica_fine = 0;
+    wchar_t *w = W(CAT[mod].nome); wcsncpy(G.carica_nome, w, 63); G.carica_nome[63] = 0; free(w);
+    ShowWindow(G.stato, SW_HIDE); ShowWindow(G.carica, SW_SHOW);
+    SetTimer(G.carica, 1, 16, NULL);
+}
+static void barra_carica_finisce(int ok) {
+    if (!G.carica_vis) return;
+    if (!ok) { G.carica_vis = 0; KillTimer(G.carica, 1); ShowWindow(G.carica, SW_HIDE); ShowWindow(G.stato, SW_SHOW); return; }
+    G.carica_ok = 1; G.carica_fine = adesso();   // resta piena un attimo con «pronto», poi torna la riga di stato
+}
+static LRESULT CALLBACK proc_carica(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_TIMER: {
+        double ora = adesso();
+        if (G.carica_ok && ora - G.carica_fine > 0.9) {
+            G.carica_vis = 0; KillTimer(h, 1); ShowWindow(h, SW_HIDE); ShowWindow(G.stato, SW_SHOW);
+            return 0;
+        }
+        LONG av = G.carica_ok ? 1000 : G.carica_av;
+        double meta = av < 0 ? 1.0 : av / 1000.0;
+        if (meta < G.carica_vista - 0.2) G.carica_vista = meta;     // CUDA non bastava: si riparte sulla CPU
+        G.carica_vista += (meta - G.carica_vista) * 0.18;
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps);
+        RECT rc; GetClientRect(h, &rc);
+        int w = rc.right, hh = rc.bottom;
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, w, hh);
+        HGDIOBJ bm0 = SelectObject(dc, bm);
+        FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
+        double ora = adesso(), t = ora - G.carica_t0;
+        LONG av = G.carica_ok ? 1000 : G.carica_av;
+        int contesti = av < 0 && !G.carica_ok;
+        int fw = (int)(w * fmin(1.0, fmax(0.0, G.carica_vista)) + 0.5);
+        // pista e riempimento dentro un rettangolo dagli angoli tondi
+        HRGN rg = CreateRoundRectRgn(0, 0, w + 1, hh + 1, hh, hh);
+        SelectClipRgn(dc, rg);
+        HBRUSH pista = CreateSolidBrush(RGB(236, 236, 243)); FillRect(dc, &rc, pista); DeleteObject(pista);
+        // anche la punta del pieno e' tonda (se e' piu' largo dell'altezza)
+        if (fw >= hh) { HRGN punta = CreateRoundRectRgn(0, 0, fw + 1, hh + 1, hh, hh); CombineRgn(rg, rg, punta, RGN_AND); DeleteObject(punta); SelectClipRgn(dc, rg); }
+        double giro = contesti ? 0.8 : 1.6;                        // il riflesso corre piu' veloce mentre prepara i contesti
+        double sx = fmod(t / giro, 1.0) * (fw + hh * 6) - hh * 3;
+        for (int x = 0; x < fw; x++) {
+            COLORREF c = mescola(ROSA, VIOLA, w > 1 ? (double)x / (w - 1) : 0);
+            double d = (x - sx) / (hh * 1.6), luce = G.carica_ok ? 0 : 0.38 * exp(-d * d);
+            RECT su = {x, 0, x + 1, hh / 2}, giu = {x, hh / 2, x + 1, hh};
+            HBRUSH b1 = CreateSolidBrush(mescola(c, RGB(255, 255, 255), 0.16 + luce));
+            HBRUSH b2 = CreateSolidBrush(mescola(c, RGB(255, 255, 255), luce));
+            FillRect(dc, &su, b1); FillRect(dc, &giu, b2);
+            DeleteObject(b1); DeleteObject(b2);
+        }
+        SelectClipRgn(dc, NULL); DeleteObject(rg);
+        // la scritta: bianca sopra il pieno, scura sopra la pista
+        wchar_t txt[256], gb[32], tot[32];
+        double byte = (double)G.carica_byte;
+        if (G.carica_ok) { swprintf(gb, 32, L"%.1f", G.carica_fine - G.carica_t0); virgola(gb); swprintf(txt, 256, TR(L"%ls pronto in %ls s", L"%ls ready in %ls s"), G.carica_nome, gb); }
+        else if (contesti) swprintf(txt, 256, TR(L"%ls · pesi letti, preparo i contesti…", L"%ls · weights read, setting up contexts…"), G.carica_nome);
+        else if (byte <= 0) swprintf(txt, 256, TR(L"Carico %ls…", L"Loading %ls…"), G.carica_nome);
+        else {
+            double x = av / 1000.0;
+            swprintf(gb, 32, L"%.1f", byte * x / 1e9); swprintf(tot, 32, L"%.1f", byte / 1e9); virgola(gb); virgola(tot);
+            int n = swprintf(txt, 256, TR(L"Carico %ls · %ls di %ls GB · %d%%", L"Loading %ls · %ls of %ls GB · %d%%"), G.carica_nome, gb, tot, (int)(x * 100));
+            if (t > 1.0 && x > 0.03 && x < 0.995) {
+                double resta = t * (1 - x) / x;
+                if (resta >= 1) swprintf(txt + n, 256 - n, TR(L" · ancora ~%.0f s", L" · ~%.0f s left"), resta);
+            }
+        }
+        SetBkMode(dc, TRANSPARENT); SelectObject(dc, G.font_b);
+        int sd = SaveDC(dc);
+        IntersectClipRect(dc, 0, 0, fw, hh); SetTextColor(dc, RGB(255, 255, 255));
+        DrawTextW(dc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RestoreDC(dc, sd); sd = SaveDC(dc);
+        ExcludeClipRect(dc, 0, 0, fw, hh); SetTextColor(dc, RGB(52, 48, 70));
+        DrawTextW(dc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RestoreDC(dc, sd);
+        BitBlt(dc0, 0, 0, w, hh, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, bm0); DeleteObject(bm); DeleteDC(dc);
+        EndPaint(h, &ps);
+        static int fotografata;   // prova 8: foto a meta' caricamento, poi si chiude quando ha finito
+        if (G.prova == 8 && !fotografata && !G.carica_ok && av >= 500 && G.carica_vista > 0.45) { fotografata = 1; scatta_foto(); }
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
 // La casella della frase: se e' vuota ci scrive dentro, in grigio, cosa va messo li'.
 // (EM_SETCUEBANNER non funziona sugli EDIT a piu' righe, quindi lo disegniamo noi.)
 static LRESULT CALLBACK proc_casella_frase(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR dato) {
@@ -1680,6 +1785,7 @@ static void crea_controlli(void) {
     G.barra = crea(PROGRESS_CLASSW, L"", 0, 0, ID_BARRA, -1);
     SendMessageW(G.barra, PBM_SETRANGE32, 0, 1000);
     G.stato = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_STATO, -1);
+    G.carica = CreateWindowExW(0, L"SondaCarica", L"", WS_CHILD, 0, 0, 10, 10, G.win, NULL, G.ist, NULL);   // fuori da G.ctl: la mostra solo il caricamento
 
     // 1. cosa si accende
     G.testo = crea(L"EDIT", L"",
@@ -1779,6 +1885,7 @@ static void disponi(void) {
     int xb = G.scaricando ? px(170) : 0;
     metti(G.barra, m, y + px(4), px(160), px(12));
     metti(G.stato, m + xb, y, W_ - 2 * m - xb, px(20));
+    metti(G.carica, m, y, W_ - 2 * m, px(20));
     if (G.scaricando) {} // la barra si sovrappone solo al posto libero in alto
     y += px(24);
     int ht = px(34);
@@ -1856,6 +1963,7 @@ static void mostra_pagina(int p) {
     for (int i = 0; i < G.n_ctl; i++) {
         Ctl *c = &G.ctl[i];
         if (c->h == G.barra) continue;
+        if (c->h == G.stato && G.carica_vis) continue;
         ShowWindow(c->h, c->pagina < 0 || c->pagina == p ? SW_SHOW : SW_HIDE);
     }
     if (p == 3 && !G.occupato && !G.prova && !G.es4.titolo[0]) aggiorna_esplora();
@@ -2357,6 +2465,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_FINE_CARICA:
+        barra_carica_finisce(lp >= 0);
+        if (G.prova == 8) { DestroyWindow(h); return 0; }
         if (lp >= 0) prepara_nomi();
         aggiorna_tasti(); aggiorna_etichette_tutte();
         if (G.prova && (lp >= 0 || G.prova == 5)) G.prova_in_coda = 1;
@@ -2512,6 +2622,8 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     w2.lpfnWndProc = proc_esempi; w2.lpszClassName = L"SondaEsempi"; w2.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     RegisterClassExW(&w2);
     w2.lpfnWndProc = proc_schede; w2.lpszClassName = L"SondaSchede"; w2.hCursor = NULL;
+    RegisterClassExW(&w2);
+    w2.lpfnWndProc = proc_carica; w2.lpszClassName = L"SondaCarica"; w2.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     RegisterClassExW(&w2);
 
     HDC dc = GetDC(NULL); G.S = GetDeviceCaps(dc, LOGPIXELSX) / 96.0; ReleaseDC(NULL, dc);

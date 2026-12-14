@@ -9,6 +9,10 @@
 typedef struct Motore Motore;
 
 Motore *motore_apri(const char *percorso_gguf, char *errore, int n_errore);
+// Avanzamento del prossimo motore_apri: x da 0 a 1 mentre legge i pesi, poi -1 (prepara i contesti).
+// Si chiama dal thread che carica. Se CUDA non basta, si riparte da 0 sulla CPU.
+typedef void (*MotoreAvanza)(float x, void *ud);
+void motore_avanzamento(MotoreAvanza fn, void *ud);
 void    motore_chiudi(Motore *m);
 
 int  motore_n_strati(const Motore *m);

@@ -163,6 +163,10 @@ int motore_strati_gpu(const char *percorso, size_t libera) {
     return k;
 }
 
+static MotoreAvanza avanza_fn; static void *avanza_ud;
+void motore_avanzamento(MotoreAvanza fn, void *ud) { avanza_fn = fn; avanza_ud = ud; }
+static bool avanza_llama(float x, void *ud) { (void)ud; if (avanza_fn) avanza_fn(x, avanza_ud); return true; }
+
 static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
                       char *errore, int n_errore) {
     Motore *m = calloc(1, sizeof *m);
@@ -174,7 +178,9 @@ static Motore *apri_su(const char *percorso, ggml_backend_dev_t gpu, int strati,
     mp.n_gpu_layers = strati;
     mp.split_mode = LLAMA_SPLIT_MODE_NONE;
     mp.main_gpu = 0;
+    mp.progress_callback = avanza_llama;
     m->model = llama_model_load_from_file(percorso, mp);
+    if (avanza_fn) avanza_fn(-1, avanza_ud);   // pesi letti: ora i contesti
     if (!m->model) { snprintf(errore, n_errore, TR("Non riesco a caricare il modello:\n%s", "Could not load the model:\n%s"), percorso); free(m); return NULL; }
     m->vocab = llama_model_get_vocab(m->model);
     m->n_embd = llama_model_n_embd(m->model);
