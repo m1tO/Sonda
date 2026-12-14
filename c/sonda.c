@@ -45,7 +45,7 @@ enum {
 
 enum {
     ID_MODELLO = 100, ID_SCARICA_MODELLO, ID_STRATO, ID_SCARICA, ID_SCARICA_TUTTI, ID_ANNULLA, ID_BARRA, ID_STATO, ID_TAB,
-    ID_TESTO = 200, ID_QUANTE, ID_ANALIZZA, ID_LISTA1, ID_CALORE, ID_ESEMPI1, ID_TITOLO1, ID_ESTENDI,
+    ID_TESTO = 200, ID_QUANTE, ID_ANALIZZA, ID_LISTA1, ID_CALORE, ID_ESEMPI1, ID_TITOLO1, ID_ESTENDI, ID_CERCA1,
     ID_GRUPPO_A = 300, ID_GRUPPO_B, ID_QUANTE2, ID_CONFRONTA, ID_LISTA2,
     ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_MODO_SP, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
     ID_ORIG, ID_MOD, ID_INFO3,
@@ -73,7 +73,7 @@ typedef struct { HWND h; int pagina; } Ctl;   // pagina -1 = sempre visibile
 static struct {
     HINSTANCE ist;
     HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato;
-    HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi;
+    HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi, cerca1;
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
     HWND prompt, modo_f, modo_ab, modo_sp, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
@@ -116,7 +116,7 @@ static struct {
     Indice *ix; int ix_modello, ix_strato;
     Etichette et;
     RigaF *sugg_righe; int n_sugg;
-    int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature;
+    int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature, *prova_cerca;
 } G;
 
 // ------------------------------------------------------------------ utilita'
@@ -1102,6 +1102,7 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const char *e = etichetta_di(G.an->strato, G.feat_sel);
             wchar_t *we = W(e ? e : "");
             if (G.tok_sel >= 0) swprintf(testa, 512, TR(L"Token «%ls» · Feature %d selezionata. Clicca di nuovo il token per tornare alla frase.", L"Token «%ls» · feature %d selected. Click the token again to go back to the sentence."), G.an->pezzi[G.tok_sel], G.feat_sel);
+            else if (G.feat_sel < 0) swprintf(testa, 512, TR(L"Clicca un token per vedere tutte le sue attivazioni.", L"Click a token to see all its activations."));
             else swprintf(testa, 512, TR(L"Clicca un token per vedere tutte le sue attivazioni. Il rosa indica l'intensità della feature %d%ls%ls.", L"Click a token to see all its activations. Pink shows how strongly feature %d%ls%ls fires."), G.feat_sel, e ? L" · " : L"", we);
             free(we);
         }
@@ -1351,47 +1352,76 @@ static void riepilogo_frase(Analisi *an) {
     for (int i = 1; i < G.n_righe1; i++) { RigaF x = G.righe1[i]; int j = i; while (j > 0 && G.righe1[j - 1].picco < x.picco) { G.righe1[j] = G.righe1[j - 1]; j--; } G.righe1[j] = x; }
 }
 
+// La casella «Cerca» sopra la lista: solo cifre = id che comincia cosi', altrimenti un pezzo del nome.
+static int riga_cercata(int strato, int f, const wchar_t *q) {
+    if (!q[0]) return 1;
+    int cifre = 1; for (const wchar_t *c = q; *c; c++) if (*c < L'0' || *c > L'9') { cifre = 0; break; }
+    if (cifre) { wchar_t id[16]; swprintf(id, 16, L"%d", f); return !wcsncmp(id, q, wcslen(q)); }
+    const char *e = etichetta_di(strato, f);
+    if (!e) return 0;
+    wchar_t *we = W(e); CharLowerW(we);
+    int si = wcsstr(we, q) != NULL;
+    free(we);
+    return si;
+}
+
 static void riempi_lista1(int seleziona) {
     Analisi *an = G.an;
     if (!an) return;
     int limite = GetDlgItemInt(G.win, ID_QUANTE, NULL, FALSE);
     if (limite <= 0) limite = 50;
-    int token = G.tok_sel, righe = G.n_righe1, scelta = 0;
-    wchar_t titolo[256], pulsante[48];
-    if (token >= 0) {
-        righe = 0;
-        while (righe < an->k && an->val[token * an->k + righe] > 0) righe++;
-        swprintf(titolo, 256, TR(L"Token «%ls» · %d attivazioni, dalla più forte", L"Token «%ls» · %d activations, strongest first"), an->pezzi[token], righe);
-        wcscpy(pulsante, TR(L"Torna alla frase", L"Back to sentence"));
-    } else {
-        if (!G.frase_intera && righe > limite) righe = limite;
-        swprintf(titolo, 256, TR(L"Frase · %d di %d feature attive, ordinate per picco", L"Sentence · %d of %d active features, by peak"), righe, G.n_righe1);
-        if (G.frase_intera) swprintf(pulsante, 48, TR(L"Prime %d", L"Top %d"), limite);
-        else wcscpy(pulsante, TR(L"Mostra tutte", L"Show all"));
-    }
-    SetWindowTextW(G.titolo1, titolo);
-    SetWindowTextW(G.estendi, pulsante);
-    EnableWindow(G.estendi, token >= 0 || G.frase_intera || righe < G.n_righe1);
-    EnableWindow(G.quante, token < 0 && !G.frase_intera);
-    SendMessageW(G.lista1, LVM_DELETEALLITEMS, 0, 0);
-    for (int i = 0; i < righe; i++) {
-        RigaF singola, *r;
+    wchar_t q[64]; GetWindowTextW(G.cerca1, q, 64);
+    { wchar_t *a = q; while (*a == L' ') a++; memmove(q, a, (wcslen(a) + 1) * sizeof *q);
+      size_t n = wcslen(q); while (n && q[n - 1] == L' ') q[--n] = 0; CharLowerW(q); }
+    int token = G.tok_sel, scelta = 0;
+    // tutte le righe possibili (della frase o del token scelto), poi il filtro, poi il limite
+    int tot = token >= 0 ? 0 : G.n_righe1;
+    if (token >= 0) while (tot < an->k && an->val[token * an->k + tot] > 0) tot++;
+    RigaF *righe = malloc(sizeof(RigaF) * (tot + 1)); int n = 0;
+    for (int i = 0; i < tot; i++) {
+        RigaF r;
         if (token >= 0) {
             int j = token * an->k + i;
-            singola = (RigaF){an->idx[j], token, 0, an->val[j]};
-            for (int t = an->n > 1 ? 1 : 0; t < an->n; t++) singola.conta += valore_di(an, t, singola.f) > 0;
-            r = &singola;
-        } else r = &G.righe1[i];
+            r = (RigaF){an->idx[j], token, 0, an->val[j]};
+            for (int t = an->n > 1 ? 1 : 0; t < an->n; t++) r.conta += valore_di(an, t, r.f) > 0;
+        } else r = G.righe1[i];
+        if (riga_cercata(an->strato, r.f, q)) righe[n++] = r;
+    }
+    int trovate = n;
+    if (token < 0 && !q[0] && !G.frase_intera && n > limite) n = limite;
+    wchar_t titolo[256], pulsante[48];
+    if (q[0]) {
+        if (token >= 0) swprintf(titolo, 256, TR(L"Token «%ls» · %d su %d con «%ls»", L"Token «%ls» · %d of %d match «%ls»"), an->pezzi[token], trovate, tot, q);
+        else if (trovate) swprintf(titolo, 256, TR(L"Frase · %d su %d feature con «%ls»", L"Sentence · %d of %d features match «%ls»"), trovate, tot, q);
+        else swprintf(titolo, 256, TR(L"Nessuna feature «%ls» in questa frase", L"No feature «%ls» in this sentence"), q);
+    } else if (token >= 0) swprintf(titolo, 256, TR(L"Token «%ls» · %d attivazioni, dalla più forte", L"Token «%ls» · %d activations, strongest first"), an->pezzi[token], tot);
+    else swprintf(titolo, 256, TR(L"Frase · %d di %d feature attive, ordinate per picco", L"Sentence · %d of %d active features, by peak"), n, tot);
+    if (token >= 0) wcscpy(pulsante, TR(L"Torna alla frase", L"Back to sentence"));
+    else if (G.frase_intera) swprintf(pulsante, 48, TR(L"Prime %d", L"Top %d"), limite);
+    else wcscpy(pulsante, TR(L"Mostra tutte", L"Show all"));
+    SetWindowTextW(G.titolo1, titolo);
+    SetWindowTextW(G.estendi, pulsante);
+    EnableWindow(G.estendi, token >= 0 || G.frase_intera || (!q[0] && n < tot));
+    EnableWindow(G.quante, token < 0 && !G.frase_intera && !q[0]);
+    SendMessageW(G.lista1, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(G.lista1, LVM_DELETEALLITEMS, 0, 0);
+    for (int i = 0; i < n; i++) {
+        RigaF *r = &righe[i];
         if (r->f == G.feat_sel) scelta = i;
         wchar_t a[16], b[32], c[16]; swprintf(a, 16, L"%d", r->f); swprintf(b, 32, L"%.2f", r->picco); virgola(b); swprintf(c, 16, L"%d", r->conta);
         const char *e = etichetta_di(an->strato, r->f); wchar_t *we = W(e ? e : "");
         lv_riga(G.lista1, i, r->f, 5, a, b, an->pezzi[r->pos], c, we);
         free(we);
     }
-    if (seleziona && righe) {
+    SendMessageW(G.lista1, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(G.lista1, NULL, TRUE);
+    // cercando, la prima trovata si sceglie da sola: si vede subito sulla frase
+    if ((seleziona || q[0]) && n) {
+        if (q[0] && righe[scelta].f != G.feat_sel) scelta = 0;
         ListView_SetItemState(G.lista1, scelta, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(G.lista1, scelta, FALSE);
     }
+    free(righe);
     InvalidateRect(G.calore, NULL, FALSE);
 }
 
@@ -1662,6 +1692,9 @@ static void crea_controlli(void) {
     G.calore = crea(L"SondaCalore", L"", 0, WS_EX_CLIENTEDGE, ID_CALORE, 0);
     G.titolo1 = crea(L"STATIC", TR(L"Feature più forti nella frase", L"Strongest features in the sentence"), SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_TITOLO1, 0);
     G.estendi = crea(L"BUTTON", TR(L"Mostra tutte", L"Show all"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_ESTENDI, 0);
+    G.cerca1 = crea(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_CERCA1, 0);
+    SendMessageW(G.cerca1, EM_SETLIMITTEXT, 60, 0);
+    SendMessageW(G.cerca1, EM_SETCUEBANNER, TRUE, (LPARAM)TR(L"Cerca: id o nome", L"Search: id or name"));
     EnableWindow(G.estendi, FALSE);
     G.lista1 = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_LISTA1, 0);
     G.esempi1 = crea(L"SondaEsempi", L"", 0, WS_EX_CLIENTEDGE, ID_ESEMPI1, 0);
@@ -1761,7 +1794,8 @@ static void disponi(void) {
     metti(G.calore, L, yc, Wd, px(104));
     int yl = yc + px(112);
     int wl = (int)(Wd * 0.5);
-    metti(G.titolo1, L, yl, wl - px(136), rh);
+    metti(G.titolo1, L, yl, wl - px(136) - px(158), rh);
+    metti(G.cerca1, L + wl - px(136) - px(150), yl, px(150), rh);
     metti(G.estendi, L + wl - px(128), yl, px(128), rh);
     metti(G.lista1, L, yl + rh + px(4), wl, B - yl - rh - px(4)); lv_ultima_riempie(G.lista1);
     metti(G.esempi1, L + wl + px(8), yl, Wd - wl - px(8), B - yl);
@@ -2207,6 +2241,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowTextW(G.quante, L"50");
             return 0;
         }
+        if (id == ID_CERCA1 && cod == EN_CHANGE) { if (G.an) riempi_lista1(0); return 0; }
         if (id == ID_QUANTE && cod == EN_CHANGE && G.an && G.tok_sel < 0 && !G.frase_intera) {
             riempi_lista1(1);
             return 0;
@@ -2458,6 +2493,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         else if (!wcscmp(argv[i], L"--lingua")) i++;
         else if (!wcscmp(argv[i], L"--spegni")) { G.prova_spegni = 1; i++; }
         else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--cerca")) { G.prova_cerca = argv[++i]; }
         else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
         else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
     }
@@ -2489,6 +2525,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     mostra_pagina(0);
     disponi();
     SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
+    if (G.prova_cerca) SetWindowTextW(G.cerca1, G.prova_cerca);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
     else if (G.prova) SetWindowTextW(G.testo, TR(L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.", L"Today at the market bluefin tuna cost 38 euros a kilo, crazy."));
     if (G.prova_spegni) {
