@@ -30,11 +30,14 @@ and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 1
 
 There is also a Linux terminal app in the style of btop (`c/sonda_tui.c`, built by
 `c/compila_linux.sh`) with the same four tabs, mouse and keyboard.
+More on how it works and what it shows, in Italian: [Sonda, un giocattolo per curiosare dentro un LLM](https://mithole.com/blog/sonda-un-giocattolo-per-curiosare-dentro-un-llm).
 MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and data it downloads.
 
 ## Italiano
 
 **Sonda 2.0** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 e Qwen3.5 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia col tasto in alto a destra. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile.
+
+Come funziona e cosa ci ho trovato: [Sonda, un giocattolo per curiosare dentro un LLM](https://mithole.com/blog/sonda-un-giocattolo-per-curiosare-dentro-un-llm), sul mio blog.
 
 ## Scaricala
 
