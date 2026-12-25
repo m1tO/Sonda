@@ -29,19 +29,19 @@ Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare i
 
 ## Token Explorer
 
-In alto a destra scegli da dove arriva il modello.
+In alto a destra scegli dove gira il modello.
 
-- **Catalogo** usa il modello scelto nel menu di Sonda, lo stesso delle altre schede.
-- **Sul PC · Ollama** elenca i file `.gguf` nella cartella dei modelli (`modelli` in `sonda.ini`) e
-  nelle sue sottocartelle, più i modelli scaricati con Ollama (`OLLAMA_MODELS` oppure
-  `%USERPROFILE%\.ollama\models`). Scegline uno e si carica subito, oppure premi **Carica** per quello già
-  indicato. **Aggiorna** rilegge i file. Sonda li apre in sola lettura con llama.cpp: Ollama può restare
-  spento e le probabilità coprono l'intero vocabolario. Sono esclusi i modelli Ollama con adattatori.
-  Si usa in **Testo libero**. Passando a un'altra sorgente la memoria viene liberata.
+- **Ollama** lo fa girare su questo PC. Il menu **Modello** mostra prima quelli già pronti (**Sul PC**
+  oppure **Ollama**), poi quelli **Da scaricare**. La spunta indica quello in uso. Un modello pronto
+  si carica appena lo scegli e la previsione parte da sola. Per gli altri premi **Scarica**.
+  Il menu si aggiorna ogni volta che lo apri. Contiene i modelli Qwen delle altre schede, i file `.gguf`
+  nella cartella dei modelli (`modelli` in `sonda.ini`) e nelle sue sottocartelle, e i modelli di Ollama
+  (`OLLAMA_MODELS` oppure `%USERPROFILE%\.ollama\models`), esclusi quelli con adattatori.
+  Sonda li apre in sola lettura con llama.cpp: Ollama può restare spento e le probabilità coprono
+  l'intero vocabolario. Si usa in **Testo libero**.
 - **DwarfStar** usa un modello su un server via SSH.
 
-**Dal catalogo** avvia `Sonda.exe --token-explorer --modello 0` con Qwen3-1.7B-Base disponibile.
-**Dai file sul PC** avvia `Sonda.exe --sul-pc`.
+**Sul PC** avvia `Sonda.exe --token-explorer --modello 0` con Qwen3-1.7B-Base disponibile.
 In **Testo libero** il secondo campo completa il primo. Scrivi «La capitale dell’Italia è»
 e poi « Roma» con lo spazio iniziale. Il modello prevede cosa viene dopo Roma.
 Puoi modificare entrambi i campi. La previsione si aggiorna dopo una pausa di 300 ms.
@@ -74,7 +74,7 @@ I pulsanti **↓ Cutoff A** e **↓ Cutoff B** portano al separatore dopo l’ul
 punto (4 da 64 token come impostazione iniziale). Con **Varianti** le rileggi.
 Per proseguire da una di esse seleziona il numero e premi **Usa variante**.
 
-Un clic sulla riga mostra ID e logit, un doppio clic aggiunge il token anche se escluso.
+Passando col mouse su una riga, in basso leggi ID e logit. Un doppio clic aggiunge il token anche se escluso.
 **Annulla token** risale di un passo fra i token aggiunti. In **Rami** fai doppio clic per
 riprendere una sequenza. Le percentuali nei rami si riferiscono alla probabilità prima
 dei filtri al momento della scelta. Le modifiche manuali dei campi, del formato o del

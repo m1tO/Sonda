@@ -39,7 +39,7 @@ Il contesto predefinito è 4096. Il processo sul Pod legge la variabile d’ambi
 Aumentare il contesto richiede memoria aggiuntiva. La schermata mostra la capacità
 dichiarata dal processo all’avvio.
 
-Seleziona **Catalogo** o **Sul PC · Ollama** per chiudere il canale SSH. **La disconnessione non spegne il Pod**. Gestisci l'arresto dalla console RunPod. Il kit non avvia, arresta o elimina risorse cloud.
+Seleziona **Ollama** per chiudere il canale SSH. **La disconnessione non spegne il Pod**. Gestisci l'arresto dalla console RunPod. Il kit non avvia, arresta o elimina risorse cloud.
 
 ## Compilazione manuale su Linux
 

@@ -8,9 +8,16 @@ enum { XT_PROMPT = 700, XT_VAI, XT_PASSO, XT_AUTO, XT_STOP, XT_INDIETRO,
        XT_CERCA, XT_LISTA, XT_ALBERO, XT_HOST, XT_PROFILO, XT_REPLY, XT_MODO,
        XT_RESET, XT_PULISCI, XT_INPUT, XT_RAMI, XT_FILTRO, XT_A, XT_B, XT_GRAF,
        XT_VARIANTI, XT_USA, XT_CHIUDI, XT_DEFAULT, XT_CUTOFF_A, XT_CUTOFF_B,
-       XT_CATALOGO, XT_SUL_PC, XT_DS, XT_FILE, XT_AGGIORNA, XT_ULTIMO };
-// Da dove arriva il modello: menu di Sonda, un GGUF del PC (anche di Ollama), Pod via SSH.
-enum { CATALOGO, SUL_PC, DWARFSTAR, N_SORGENTI };
+       XT_LOCALE, XT_DS, XT_FILE, XT_ULTIMO };
+// Due sorgenti per chi usa la scheda: questo PC (tasto Ollama) o DwarfStar. Sul PC il modello
+// è del catalogo, condiviso con le altre schede, oppure un altro GGUF aperto solo qui.
+enum { CATALOGO, SUL_PC, DWARFSTAR };
+enum { PREVEDI, COLLEGA, CARICA, SCARICA, ANNULLA, CARICAMENTO };
+typedef struct {
+    int mod, presente, ollama;       // mod < 0: file fuori dal catalogo
+    char file[4*MAX_PATH];
+    wchar_t nome[MAX_PATH], peso[32];
+} VoceMenu;
 enum { TEMP_X, MIN_A, MIN_B, TOP_K, TOP_P, N_SLIDER };
 enum { XT_NUMERO=820 };
 static const struct { int scala, minimo, massimo, iniziale; } x_limiti[N_SLIDER]={
@@ -31,7 +38,7 @@ typedef struct {
     int32_t ids[4096];
     int n, usati, remoto, errore;
     wchar_t host[81];
-    char calcolo[200];
+    int blocchi, strati;
     char file[4*MAX_PATH];   // vuoto = modello del catalogo
     Lessico nuovo;
     Candidato *c;
@@ -39,11 +46,13 @@ typedef struct {
 
 static struct {
     HWND prompt, vai, passo, auto_bt, stop, indietro, cerca, lista, albero, profilo;
-    HWND sorgenti[N_SORGENTI], file, aggiorna, host, risposta, info, guida, slider[N_SLIDER], valore[N_SLIDER];
+    HWND sorgenti[2], file, host, risposta, info, guida, slider[N_SLIDER], valore[N_SLIDER];
     HWND modo, reset, pulisci, input, rami, filtro, quanti, limite, genera[2], graf;
     HWND nome_server, live, dettagli, varianti, scegli, usa, chiudi, ripristina;
     // I numeri digitati possono avere più decimali dei passi del cursore.
     double param[N_SLIDER], prima[N_SLIDER];
+    int caricato;            // modello del catalogo appena aperto: si prevede subito
+    int manca;               // il tasto in alto è il prossimo passo da fare
     int aggiorno_numero;
     HWND cutoff[2];
     int confine[2];
@@ -54,11 +63,12 @@ static struct {
     int usati;
     Lessico voc;
     CanaleDS4 ds;
-    int sorgente;
+    int sorgente, locale_prima;
+    VoceMenu *voci; int n_voci, voce;   // menu del modello; voce = quella in uso
     ElencoLocale locali;
     char scelto[4*MAX_PATH], extra_file[4*MAX_PATH];
     Motore *extra;           // GGUF fuori dal catalogo: lo apre e lo chiude solo questa scheda
-    wchar_t calcolo[256];
+    Dispositivo disp; wchar_t disp_testo[80];
     Candidato *c;
     int *righe, nr, corrente, nn, altri, busy, fine;
     NodoToken nodi[4097];
@@ -88,6 +98,41 @@ static void x_libera(Lessico *l) {
     free(l->v); *l = (Lessico){0};
 }
 
+// Cosa fa il tasto in alto a destra: il passo che manca per arrivare alla previsione.
+static int x_azione(void) {
+    char p[MAX_PATH];
+    if (x_remoto()) return X.collegato ? PREVEDI : COLLEGA;
+    if (x_pronto()) return PREVEDI;
+    if (lavoro_attivo == lav_carica || X.busy) return CARICAMENTO;
+    if (G.scaricando) return ANNULLA;
+    if (!x_locale() && G.modello_scelto && !percorso_modello(G.modello, p, sizeof p)) return SCARICA;
+    return CARICA;
+}
+static const wchar_t *x_invito(void) {
+    switch (x_azione()) {
+    case COLLEGA: return TR(L"Premi Collega quando il Pod è pronto.",L"Click Connect when the Pod is ready.");
+    case SCARICA: return TR(L"Questo modello non è sul PC. Premi Scarica.",L"This model is not on this PC. Click Download.");
+    case ANNULLA: return TR(L"Scarico il modello…",L"Downloading the model…");
+    case CARICAMENTO: return TR(L"Carico il modello…",L"Loading the model…");
+    case CARICA: return X.voce<0 ? TR(L"Scegli un modello dal menu in alto.",L"Choose a model from the menu above.") :
+                                   TR(L"Premi Carica per aprire il modello.",L"Click Load to open the model.");
+    }
+    return TR(L"Scrivi nel primo campo per iniziare.",L"Enter a prompt to begin.");
+}
+static void x_scrivi(HWND h,const wchar_t *s) {
+    wchar_t *w=testo_di(h);
+    if(wcscmp(w,s)) SetWindowTextW(h,s);
+    free(w);
+}
+// Voce del menu che corrisponde al modello in uso, chiunque l'abbia cambiato.
+static void x_allinea(void) {
+    int k=-1;
+    for(int i=0;i<X.n_voci;i++)
+        if(x_locale()||(x_remoto()&&X.locale_prima==SUL_PC) ? X.voci[i].mod<0 && !_stricmp(X.voci[i].file,X.scelto)
+                      : X.voci[i].mod==G.modello && G.modello_scelto) { k=i; break; }
+    if(k!=X.voce) { X.voce=k; InvalidateRect(X.file,NULL,FALSE); }
+    if(!ComboBox_GetDroppedState(X.file) && ComboBox_GetCurSel(X.file)!=k) ComboBox_SetCurSel(X.file,k);
+}
 enum { TIMER_X = 49 };
 static void x_ferma(void) { X.altri = X.batch = 0; }
 static void x_svuota(int tutto) {
@@ -105,26 +150,26 @@ static void x_svuota(int tutto) {
         X.collegato = 0; x_libera(&X.voc); ds_chiudi(&X.ds); }
     SetWindowTextW(X.input, TR(L"▸  Input del modello", L"▸  Model input"));
     SetWindowTextW(X.live, x_remoto() && !X.collegato ? TR(L"Da collegare",L"Disconnected") : TR(L"In attesa",L"Waiting"));
-    SetWindowTextW(X.info, x_remoto() && !X.collegato ? TR(L"Premi Collega quando il Pod è pronto.",L"Click Connect when the Pod is ready.") :
-        x_locale() && !x_pronto() ? (*X.scelto ? TR(L"Premi Carica per aprire il modello.",L"Click Load to open the model.") :
-            TR(L"Nessun modello GGUF trovato.",L"No GGUF models found.")) :
-        TR(L"Scrivi nel primo campo per iniziare.", L"Enter a prompt to begin."));
+    SetWindowTextW(X.info, x_invito());
 }
 
 static void x_tasti(int pronto) {
     if (!X.vai) return;
     if(G.pagina==4) SetWindowTextW(G.win,x_remoto()?L"Sonda  /  Predict  ·  DwarfStar":L"Sonda  /  Predict  ·  llama.cpp");
     int libero = !G.occupato, remoto = x_remoto(), modo = ComboBox_GetCurSel(X.modo);
-    if (x_locale()) pronto = libero && x_pronto();
-    int puo = libero && (remoto || pronto || (x_locale() && *X.scelto));
+    x_allinea();
+    pronto = libero && x_pronto();
+    int puo = libero && (remoto || pronto), azione = x_azione();
     int passo = puo && X.c && !X.fine;
-    EnableWindow(X.vai, puo);
+    X.manca = azione!=PREVEDI;
+    EnableWindow(X.vai, azione==ANNULLA ? !G.ferma_download : puo || (libero && X.voce>=0));
+    if (!X.c && !X.busy && !X.errore && !X.fine) x_scrivi(X.info,x_invito());
     for(int j=0;j<2;j++) EnableWindow(X.cutoff[j],X.c && X.confine[j]>=0);
     EnableWindow(X.passo, passo); EnableWindow(X.auto_bt, passo);
     EnableWindow(X.indietro, puo && X.corrente > 0);
     EnableWindow(X.stop, X.altri || X.batch || (X.busy && remoto));
-    for(int i=0;i<N_SORGENTI;i++) EnableWindow(X.sorgenti[i],libero);
-    EnableWindow(X.file, libero && X.locali.n); EnableWindow(X.aggiorna, libero);
+    for(int i=0;i<2;i++) EnableWindow(X.sorgenti[i],libero);
+    EnableWindow(X.file, libero && (!G.scaricando || pronto));
     EnableWindow(X.host, remoto && libero);
     EnableWindow(X.modo, remoto && libero);
     EnableWindow(X.input, X.usati && !X.busy);
@@ -138,8 +183,9 @@ static void x_tasti(int pronto) {
     }
     EnableWindow(X.pulisci, GetWindowTextLengthW(X.risposta)>0 || X.corrente);
     for(int j=0;j<2;j++) EnableWindow(X.genera[j], passo);
-    SetWindowTextW(X.vai,remoto && !X.collegato ? TR(L"Collega",L"Connect") :
-        x_locale() && !x_pronto() ? TR(L"Carica",L"Load") : TR(L"Prevedi",L"Predict"));
+    const wchar_t *azioni[]={TR(L"Prevedi",L"Predict"),TR(L"Collega",L"Connect"),TR(L"Carica",L"Load"),
+        TR(L"Scarica",L"Download"),TR(L"Annulla",L"Cancel"),TR(L"Caricamento…",L"Loading…")};
+    x_scrivi(X.vai,azioni[azione]);
     SetWindowTextW(X.guida, modo==1 ? TR(L"Mistral inserisce [THINK][/THINK] prima della risposta.",L"Mistral inserts [THINK][/THINK] before the reply.") :
         modo==2 ? TR(L"Mistral apre [THINK] prima del testo dell’assistente.",L"Mistral opens [THINK] before the assistant text.") :
         TR(L"I due testi si uniscono senza spazi aggiunti.",L"The two texts are joined without adding spaces."));
@@ -230,7 +276,7 @@ static void x_lavoro(void *arg) {
     PassoToken *a = arg;
     Motore *m = a->remoto ? NULL : x_apri(a);
     if (!a->remoto && !m) { a->errore = 3; return; }
-    if (m) snprintf(a->calcolo, sizeof a->calcolo, "%s", motore_calcolo(m));
+    if (m) { a->blocchi = motore_blocchi_gpu(m); a->strati = motore_n_strati(m); }
     a->errore = 1;
     if (!X.voc.n && !x_dizionario(a, m)) return;
     int n = X.voc.n ? X.voc.n : a->nuovo.n;
@@ -533,6 +579,7 @@ static int x_avvia(void) {
     a->risposta=_strdup(X.prefisso);
     if (!a->risposta || (!*a->prompt && (a->modo || !*a->risposta)) || (a->remoto && !ds_alias_valido(a->host))) {
         SetWindowTextW(X.info,TR(L"Controlla il testo e l’alias SSH se usi DS4.",L"Check your text and SSH alias if using DS4."));
+        X.errore=1;
         x_libera_passo(a); return 0;
     }
     if (!a->remoto) {
@@ -629,8 +676,9 @@ static void x_finito(void) {
                  X.usati,a->remoto?X.ds.contesto:motore_contesto());
         SetWindowTextW(X.input,b);
         if (!a->remoto) {
-            wchar_t *dove=W(a->calcolo);
-            swprintf(X.calcolo,256,L"llama.cpp   /   %ls",dove); free(dove);
+            X.disp=!a->blocchi?SU_CPU:a->blocchi>a->strati?SU_GPU:MISTO;
+            if (X.disp==MISTO) swprintf(X.disp_testo,80,TR(L"CPU + GPU  ·  %d/%d strati su GPU",L"CPU + GPU  ·  %d/%d layers on GPU"),a->blocchi,a->strati);
+            else wcscpy(X.disp_testo,X.disp==SU_CPU?L"CPU":L"GPU (CUDA)");
         }
         swprintf(b,140,L"●  Live   ·   %lu ms",(unsigned long)(GetTickCount64()-a->inizio));
         SetWindowTextW(X.live,b);
@@ -661,6 +709,7 @@ static void x_cutoff(HDC dc, RECT r, int mask) {
     int prima=SaveDC(dc);
     RECT client; GetClientRect(X.lista,&client);
     r.left=client.left; r.right=client.right;
+    IntersectClipRect(dc,r.left,r.top,r.right,r.bottom);
     pieno(dc,r,CARTA);
     int x=px(8), cy=(r.top+r.bottom)/2, h=px(24);
     for(int j=0;j<2;j++) if(mask & (1<<j)) {
@@ -713,14 +762,17 @@ static LRESULT x_lista(NMHDR *nm) {
         if (fase == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
         if (fase == CDDS_ITEMPREPAINT) {
             int r=(int)cd->nmcd.dwItemSpec;
-            if(x_token_valido(r)) return CDRF_NOTIFYSUBITEMDRAW;
+            // Al passaggio del mouse Windows misura la riga con un rettangolo vuoto: non è un disegno.
+            if(IsRectEmpty(&cd->nmcd.rc)) return x_token_valido(r)?CDRF_DODEFAULT:CDRF_SKIPDEFAULT;
+            if(x_token_valido(r)) { riga_scelta(cd); return CDRF_NOTIFYSUBITEMDRAW; }
             if(X.c && r>=0 && r<X.nr) x_cutoff(cd->nmcd.hdc,cd->nmcd.rc,-X.righe[r]);
             return CDRF_SKIPDEFAULT;
         }
         if (fase == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) && cd->nmcd.dwItemSpec < (DWORD)X.nr) {
             int i = X.righe[cd->nmcd.dwItemSpec], col = cd->iSubItem;
             if(i<0) return CDRF_SKIPDEFAULT;
-            cd->clrTextBk = i%2 ? RGB(247,248,251) : RGB(255,255,255);
+            int scelta = riga_scelta(cd);
+            cd->clrTextBk = scelta ? SCELTA : i%2 ? RGB(247,248,251) : RGB(255,255,255);
             cd->clrText = RGB(35,40,52);
             if (col == 1) cd->clrText=INDACO;
             if (col == 2) {
@@ -731,7 +783,7 @@ static LRESULT x_lista(NMHDR *nm) {
                     InflateRect(&rc,-px(5),-px(3));
                     RECT barra=rc;
                     barra.left=barra.right-(int)round((barra.right-barra.left)*X.c[i].peso);
-                    tondo(dc,barra,LILLA,LILLA,4);
+                    tondo(dc,barra,scelta?RGB(200,190,248):LILLA,scelta?RGB(200,190,248):LILLA,4);
                     wchar_t valore[256]; x_percento(valore,X.c[i].peso/X.dist.somma);
                     rc.right-=px(5); scritta(dc,rc,valore,V.dati,INCHIOSTRO,DT_RIGHT);
                     return CDRF_SKIPDEFAULT;
@@ -740,17 +792,15 @@ static LRESULT x_lista(NMHDR *nm) {
             if (col==4 || col==5)
                 cd->clrText=i<X.dist.ramo[col-4].n?(col==4?INDACO:MENTA):SECONDARIO;
         }
-    } else if (nm->code==NM_CLICK) {
-        int i=((NMITEMACTIVATE *)nm)->iItem;
+    } else if (nm->code==NM_CLICK || nm->code==LVN_HOTTRACK) {
+        // ID e logit nella riga di stato, anche solo passando col mouse: un riquadro coprirebbe la riga sotto.
+        static int ultimo=-1;
+        int i=nm->code==NM_CLICK?((NMITEMACTIVATE *)nm)->iItem:((NMLISTVIEW *)nm)->iItem;
+        if(nm->code==LVN_HOTTRACK && (i==ultimo || G.occupato)) return 0;
+        ultimo=i;
         if(x_token_valido(i)) {
             Candidato c=X.c[X.righe[i]];
             stato(L"#%d    ·    Logit %.5f    ·    %.120ls",c.id,c.logit,X.voc.v[c.id].titolo);
-        }
-    } else if (nm->code==LVN_GETINFOTIPW) {
-        NMLVGETINFOTIPW *tip=(NMLVGETINFOTIPW *)nm;
-        if(x_token_valido(tip->iItem)) {
-            Candidato c=X.c[X.righe[tip->iItem]];
-            swprintf(tip->pszText,tip->cchTextMax,L"#%d    ·    Logit %.5f",c.id,c.logit);
         }
     } else if (nm->code == NM_DBLCLK || nm->code == NM_RETURN) {
         int i = nm->code == NM_DBLCLK ? ((NMITEMACTIVATE *)nm)->iItem : ListView_GetNextItem(X.lista, -1, LVNI_SELECTED);
@@ -790,6 +840,11 @@ static void x_timer(void) {
     KillTimer(G.win,TIMER_X); X.attesa=0;
     if (G.pagina==4 && x_pronto()) x_avvia();
 }
+// Modello appena scelto o caricato: se c'è già un testo la previsione parte da sola.
+static void x_prevedi(void) {
+    if (G.pagina==4 && !x_remoto() && !X.c && x_pronto() &&
+        (GetWindowTextLengthW(X.prompt) || GetWindowTextLengthW(X.risposta))) x_avvia();
+}
 static void x_modifica(void) {
     x_svuota(0);
     KillTimer(G.win,TIMER_X); X.attesa=0;
@@ -799,45 +854,71 @@ static void x_modifica(void) {
     }
     aggiorna_tasti();
 }
-// Rilegge i file; tiene la scelta se c'è ancora, se no l'ultima usata, se no il primo.
+// Il menu: prima ciò che è sul PC (catalogo, altri GGUF, Ollama), poi il catalogo da scaricare.
 static void x_elenca(void) {
+    if (!X.file) return;
     locale_cerca(&X.locali);
-    char ultimo[4*MAX_PATH]; snprintf(ultimo,sizeof ultimo,"%s",X.scelto);
-    if (!*ultimo) ini_leggi(L"gguf","",ultimo,MAX_PATH);
-    int k = X.locali.n ? 0 : -1;
-    ComboBox_ResetContent(X.file);
-    for (int i=0;i<X.locali.n;i++) {
-        ComboBox_AddString(X.file,X.locali.v[i].nome);
-        if (!_stricmp(X.locali.v[i].file,ultimo)) k=i;
+    VoceMenu *v=calloc(N_CAT+X.locali.n+1,sizeof *v);
+    if (!v) return;
+    int n=0;
+    for (int presente=1;presente>=0;presente--) {
+        for (int i=0;i<N_CAT;i++) {
+            char p[MAX_PATH]; int ok=percorso_modello(i,p,sizeof p);
+            if (ok!=presente || (!ok && !CAT[i].dl_url)) continue;
+            v[n].mod=i; v[n].presente=ok;
+            if (ok) snprintf(v[n].file,sizeof v->file,"%s",p);
+            swprintf(v[n].nome,MAX_PATH,L"%hs",CAT[i].nome);
+            swprintf(v[n++].peso,32,L"%.1f GB",(ok?(double)dimensione(p):(double)CAT[i].dl_byte)/1e9);
+        }
+        for (int i=0;presente && i<X.locali.n;i++) {
+            FileLocale *f=&X.locali.v[i]; int doppio=0;
+            for (int j=0;j<n;j++) doppio|=v[j].mod>=0 && !_stricmp(v[j].file,f->file);
+            if (doppio) continue;
+            v[n].mod=-1; v[n].presente=1; v[n].ollama=f->ollama;
+            strcpy(v[n].file,f->file); wcscpy(v[n].nome,f->nome);
+            swprintf(v[n++].peso,32,L"%.1f GB",dimensione(f->file)/1e9);
+        }
     }
-    ComboBox_SetCurSel(X.file,k);
-    const char *file = k<0 ? "" : X.locali.v[k].file;
-    if (_stricmp(file,X.scelto)) { strcpy(X.scelto,file); x_svuota(1); }
-    if (k<0) {
-        wchar_t *dir=W(G.dir_modelli);
-        stato(TR(L"Metti i file .gguf in %ls oppure scarica un modello con Ollama, poi premi Aggiorna.",
-                 L"Put .gguf files in %ls or pull a model with Ollama, then click Refresh."),dir);
-        free(dir);
-    } else stato(TR(L"%d modelli sul PC. Scegline uno: si carica subito.",L"%d models on this PC. Pick one to load it."),X.locali.n);
+    for (int i=0;i<n;i++) virgola(v[i].peso);
+    int uguale=n==X.n_voci && !memcmp(v,X.voci,n*sizeof *v);
+    free(X.voci); X.voci=v; X.n_voci=n;
+    if (!uguale) {
+        ComboBox_ResetContent(X.file);
+        for (int i=0;i<n;i++) ComboBox_AddString(X.file,v[i].nome);
+        X.voce=-2;
+    }
+    x_allinea();
 }
-static void x_scegli_file(int i) {
-    if (i<0 || i>=X.locali.n || (!_stricmp(X.scelto,X.locali.v[i].file) && x_pronto())) return;
-    strcpy(X.scelto,X.locali.v[i].file);
-    if (!G.prova) { wchar_t *w=W(X.scelto); ini_scrivi(L"gguf",w); free(w); }
-    X.calcolo[0]=0;
+static void x_libera_extra(void) { motore_chiudi(X.extra); X.extra=NULL; X.disp=IN_ATTESA; }
+static void x_apri_file(const char *file) {
+    snprintf(X.scelto,sizeof X.scelto,"%s",file);
+    X.sorgente=SUL_PC; X.disp=IN_ATTESA;
     x_svuota(1);
-    x_avvia(); aggiorna_tasti();
 }
-static void x_sorgente(int s) {
-    for (int i=0;i<N_SORGENTI;i++) Button_SetCheck(X.sorgenti[i],i==s?BST_CHECKED:BST_UNCHECKED);
-    if (s==X.sorgente) return;
+static void x_scegli_voce(int i) {
+    if (i<0 || i>=X.n_voci || (i==X.voce && x_pronto())) return;
+    VoceMenu *v=&X.voci[i];
+    int mod=v->mod;
+    if (!G.prova) { wchar_t *w=mod<0?W(v->file):NULL; ini_scrivi(L"gguf",w?w:L""); free(w); }
+    if (mod<0) {
+        x_apri_file(v->file);
+        x_avvia(); aggiorna_tasti();
+        return;
+    }
+    if (x_locale()) { x_libera_extra(); X.sorgente=CATALOGO; x_svuota(1); }
+    cambia_modello(mod);
+    x_prevedi(); x_allinea(); aggiorna_tasti();
+}
+static void x_usa_remoto(int si) {
+    Button_SetCheck(X.sorgenti[0],si?BST_UNCHECKED:BST_CHECKED);
+    Button_SetCheck(X.sorgenti[1],si?BST_CHECKED:BST_UNCHECKED);
+    if (si==x_remoto()) return;
     KillTimer(G.win,TIMER_X); X.attesa=0;
-    if (x_locale()) { motore_chiudi(X.extra); X.extra=NULL; }   // libera la memoria
-    X.calcolo[0]=0;
-    X.sorgente=s;
-    if (x_locale()) x_elenca();
+    if (si) { X.locale_prima=X.sorgente; if (x_locale()) x_libera_extra(); X.sorgente=DWARFSTAR; }
+    else X.sorgente=X.locale_prima;
     x_svuota(1);
-    ComboBox_SetCurSel(X.modo,x_remoto()?1:0);
+    ComboBox_SetCurSel(X.modo,si?1:0);
+    stato(L"");
     aggiorna_tasti();
 }
 static int x_limite(void) {
@@ -889,13 +970,17 @@ static void x_comando(int id, int cod) {
     if (X.busy || G.occupato) return;
     if (id==XT_HOST && cod==EN_CHANGE) { x_svuota(1); aggiorna_tasti(); return; }
     if (id==XT_FILE && (cod==CBN_SELENDOK || (cod==CBN_SELCHANGE && !ComboBox_GetDroppedState(X.file)))) {
-        x_scegli_file(ComboBox_GetCurSel(X.file)); return;
+        x_scegli_voce(ComboBox_GetCurSel(X.file)); return;
     }
+    if (id==XT_FILE && cod==CBN_DROPDOWN) { x_elenca(); return; }
+    if (id==XT_FILE && cod==CBN_CLOSEUP) { PostMessageW(G.win,WM_COMMAND,MAKEWPARAM(XT_FILE,0xFFF),0); return; }
+    if (id==XT_FILE && cod==0xFFF) { x_allinea(); return; }
     if (cod!=BN_CLICKED) return;
     switch(id) {
-    case XT_CATALOGO: case XT_SUL_PC: case XT_DS: x_sorgente(id-XT_CATALOGO); break;
-    case XT_AGGIORNA: x_elenca(); aggiorna_tasti(); break;
+    case XT_LOCALE: case XT_DS: x_usa_remoto(id==XT_DS); break;
     case XT_VAI:
+        if (x_azione()==ANNULLA) { G.ferma_download=1; aggiorna_tasti(); break; }
+        if (X.sorgente==CATALOGO && !x_pronto()) { SendMessageW(G.win,WM_COMMAND,ID_SCARICA_MODELLO,0); break; }
         if (X.nn>=4097) x_svuota(0);
         X.collegato=x_remoto(); X.pannello=0;
         if(!x_avvia()) { X.collegato=0; aggiorna_tasti(); } break;
@@ -968,11 +1053,10 @@ static void x_crea(void) {
     X.nome_server=etichetta_statica(L"",4);
     X.live=crea(L"STATIC",L"",SS_RIGHT|SS_CENTERIMAGE,0,-1,4);
     X.file = x_menu(XT_FILE,NULL,0,-1);
-    X.aggiorna = x_bt(XT_AGGIORNA,TR(L"Aggiorna",L"Refresh"));
-    const wchar_t *sorgenti[]={TR(L"Catalogo",L"Catalog"),TR(L"Sul PC · Ollama",L"This PC · Ollama"),L"DwarfStar"};
-    for(int i=0;i<N_SORGENTI;i++)
-        X.sorgenti[i]=crea(L"BUTTON",sorgenti[i],BS_AUTORADIOBUTTON|(i?0:WS_GROUP|WS_TABSTOP),0,XT_CATALOGO+i,4);
-    Button_SetCheck(X.sorgenti[CATALOGO],BST_CHECKED);
+    X.voce=-1;
+    X.sorgenti[0]=crea(L"BUTTON",L"Ollama",BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,0,XT_LOCALE,4);
+    X.sorgenti[1]=crea(L"BUTTON",L"DwarfStar",BS_AUTORADIOBUTTON,0,XT_DS,4);
+    Button_SetCheck(X.sorgenti[0],BST_CHECKED);
     X.host = crea(L"EDIT", L"sonda-ds4", ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP, WS_EX_CLIENTEDGE, XT_HOST, 4);
     SendMessageW(X.host, EM_SETLIMITTEXT, 80, 0);
     X.vai = crea(L"BUTTON", TR(L"Prevedi", L"Predict"), BS_PUSHBUTTON | WS_TABSTOP, 0, XT_VAI, 4);

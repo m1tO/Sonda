@@ -35,11 +35,11 @@ and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 1
 Write a text and see the probability of every possible next token, over the whole vocabulary. Two sampling
 profiles, A and B, share temperature, Top-K and Top-P and have their own Min-P: coloured **Cutoff A** and
 **Cutoff B** lines show where each one stops. Type the values or use the sliders, pick a token by hand, undo it,
-or generate up to 8 continuations per profile and compare them. The model comes from one of three places:
+or generate up to 8 continuations per profile and compare them. The model runs in one of two places:
 
-- **Catalog**: the Qwen models Sonda downloads.
-- **This PC · Ollama**: any GGUF in the models folder and the models already pulled with Ollama. Sonda opens the
-  files directly with llama.cpp, so Ollama does not need to be running.
+- **Ollama**: on this PC. One menu lists the models you already have (Sonda's Qwen models, any GGUF in the
+  models folder, everything pulled with Ollama) and then the ones you can download. Sonda opens the files
+  directly with llama.cpp, so Ollama does not need to be running.
 - **DwarfStar**: a model on your own Linux GPU server, over SSH ([guide](c/ds4/LEGGIMI.md), in Italian).
   Tested with Mistral Nano on an L40S.
 
@@ -77,10 +77,9 @@ Gli esempi aiutano a formulare ipotesi sul significato delle feature. I numeri d
 
 Scrivi un testo e vedi la probabilità di ogni possibile token successivo, su tutto il vocabolario. I due profili di campionamento A e B hanno in comune temperatura, Top-K e Top-P e ciascuno il proprio Min-P: le righe colorate **Cutoff A** e **Cutoff B** mostrano dove si ferma ognuno. I valori si scrivono a mano o si regolano coi cursori. Puoi scegliere tu un token, annullarlo, oppure generare fino a 8 continuazioni per profilo e confrontarle.
 
-In alto scegli da dove arriva il modello:
+In alto scegli dove gira il modello:
 
-- **Catalogo**: i modelli Qwen che Sonda scarica.
-- **Sul PC · Ollama**: i GGUF nella cartella dei modelli e quelli già scaricati con Ollama. Sonda apre i file direttamente con llama.cpp, quindi Ollama può restare spento.
+- **Ollama**: su questo PC. Un solo menu mostra prima i modelli che hai già (i Qwen di Sonda, i GGUF nella cartella dei modelli e quelli scaricati con Ollama) e poi quelli da scaricare. Sonda apre i file direttamente con llama.cpp, quindi Ollama può restare spento.
 - **DwarfStar**: un modello su un tuo server Linux con GPU, via SSH ([guida](c/ds4/LEGGIMI.md)). Provato con Mistral Nano su una L40S.
 
 ## Le altre schede

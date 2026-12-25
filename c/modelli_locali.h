@@ -3,10 +3,11 @@
 typedef struct {
     wchar_t nome[MAX_PATH];
     char file[4*MAX_PATH];
+    int ollama;
 } FileLocale;
 typedef struct { FileLocale *v; int n; } ElencoLocale;
 
-static void locale_aggiungi(ElencoLocale *l, const wchar_t *nome, const wchar_t *file) {
+static void locale_aggiungi(ElencoLocale *l, const wchar_t *nome, const wchar_t *file, int ollama) {
     FILE *f=_wfopen(file,L"rb");
     if(!f) return;
     char firma[4];
@@ -23,6 +24,7 @@ static void locale_aggiungi(ElencoLocale *l, const wchar_t *nome, const wchar_t 
         l->v=v;
         lstrcpynW(v[l->n].nome,nome,MAX_PATH);
         snprintf(v[l->n].file,sizeof v->file,"%s",p);
+        v[l->n].ollama=ollama;
         l->n++;
     }
     free(p);
@@ -88,14 +90,14 @@ static void locale_visita(ElencoLocale *l,const wchar_t *base,const wchar_t *dir
             locale_visita(l,base,p,livello+1,ollama,et);
         } else if(ollama && livello==3) {
             wchar_t file[MAX_PATH];
-            if(swprintf(et,MAX_PATH,L"Ollama  ·  %ls:%ls",rel,nome)>=0 && locale_manifest(base,p,file,0))
-                locale_aggiungi(l,et,file);
+            if(swprintf(et,MAX_PATH,L"%ls:%ls",rel,nome)>=0 && locale_manifest(base,p,file,0))
+                locale_aggiungi(l,et,file,1);
         } else if(!ollama && wcslen(nome)>5 && !lstrcmpiW(nome+wcslen(nome)-5,L".gguf")) {
             // Proiettori visivi e parti successive di un GGUF diviso non si aprono da soli.
             const wchar_t *parte=wcsstr(nome,L"-of-");
             if(wcsstr(nome,L"mmproj") || (parte && parte-nome>=6 && wcsncmp(parte-6,L"-00001",6))) continue;
             if(swprintf(et,MAX_PATH,L"%ls%ls%ls",rel,*rel?L"/":L"",nome)>=0)
-                locale_aggiungi(l,et,p);
+                { et[wcslen(et)-5]=0; locale_aggiungi(l,et,p,0); }
         }
     } while(FindNextFileW(h,&fd));
     FindClose(h);

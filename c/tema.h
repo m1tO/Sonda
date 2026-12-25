@@ -10,6 +10,7 @@
 #define LILLA RGB(239,236,255)
 #define ACQUA RGB(222,247,239)
 #define RIGA RGB(236,239,247)
+#define SCELTA RGB(224,218,253)
 enum { ID_MENO=910, ID_AUTO, ID_PIU, ID_IT, ID_EN };
 static struct {
     HWND sopra, grafico;
@@ -39,6 +40,12 @@ static void tondo(HDC dc, RECT r, COLORREF sfondo, COLORREF linea, int raggio) {
 static void scritta(HDC dc, RECT r, const wchar_t *s, HFONT font, COLORREF c, UINT allinea) {
     SelectObject(dc,font); SetBkMode(dc,TRANSPARENT); SetTextColor(dc,c);
     DrawTextW(dc,s,-1,&r,allinea|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+// Riga selezionata nelle tabelle: il blu di Windows lasciava un buco dove una cella la disegna Sonda.
+// Va chiamata in CDDS_ITEMPREPAINT (toglie il disegno di sistema) e dice se la riga è scelta.
+static int riga_scelta(NMLVCUSTOMDRAW *cd) {
+    cd->nmcd.uItemState &= ~(CDIS_SELECTED|CDIS_FOCUS);
+    return ListView_GetItemState(cd->nmcd.hdr.hwndFrom,(int)cd->nmcd.dwItemSpec,LVIS_SELECTED)!=0;
 }
 static void navigazione(HDC dc, RECT rc) {
     pieno(dc,rc,CARTA);

@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #include "dati.h"
 #include "nomi.h"
@@ -150,7 +151,17 @@ static double numero(HWND h, double def) {
     wchar_t *fine; double v = wcstod(b, &fine);
     return fine == b ? def : v;
 }
-static void virgola(wchar_t *s) { if (pt_inglese) return; for (; *s; s++) if (*s == L'.') *s = L','; }
+// Virgola decimale in italiano, solo dentro i numeri: «Qwen3-1.7B», «Qwen3.5» e «.gguf» restano come sono.
+static void virgola(wchar_t *s) {
+    if (pt_inglese) return;
+    for (wchar_t *p = s; *p; p++) {
+        if (*p != L'.' || p == s || !iswdigit(p[-1]) || !iswdigit(p[1])) continue;
+        wchar_t *i = p - 1;
+        while (i > s && iswdigit(i[-1])) i--;
+        if (i > s && (iswalpha(i[-1]) || i[-1] == L'.' || (i[-1] == L'-' && i - 1 > s && iswalnum(i[-2])))) continue;
+        *p = L',';
+    }
+}
 static int esiste(const char *percorso) {
     wchar_t *w = W(percorso); DWORD a = GetFileAttributesW(w); free(w);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
@@ -1696,6 +1707,7 @@ static void riempi_strati(void) {
     }
     SendMessageW(G.cb_strato, CB_SETCURSEL, G.strato, 0);
 }
+static void x_elenca(void);
 static void riempi_modelli(void) {
     SendMessageW(G.cb_modello, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < N_CAT; i++) {
@@ -1708,6 +1720,7 @@ static void riempi_modelli(void) {
     }
     int selezione = G.modello_in_coda >= 0 ? G.modello_in_coda : G.modello_scelto ? G.modello : -1;
     SendMessageW(G.cb_modello, CB_SETCURSEL, selezione, 0);
+    x_elenca();
 }
 
 static void disponi(void);
@@ -1741,6 +1754,7 @@ static void aggiorna_tasti(void) {
 }
 
 static HWND crea(const wchar_t *cls, const wchar_t *t, DWORD stile, DWORD ex, int id, int pagina) {
+    if (!lstrcmpiW(cls,WC_COMBOBOXW)) stile |= CBS_OWNERDRAWFIXED|CBS_HASSTRINGS;   // vedi ui_voce
     if (!lstrcmpiW(cls,WC_LISTVIEWW)) stile |= LVS_SHAREIMAGELISTS;
     HWND h = CreateWindowExW(ex & ~WS_EX_CLIENTEDGE, cls, t, WS_CHILD | stile, 0, 0, 10, 10, G.win, (HMENU)(intptr_t)id, G.ist, NULL);
     G.ctl[G.n_ctl++] = (Ctl){h, pagina};
@@ -1751,6 +1765,7 @@ static HWND etichetta_statica(const wchar_t *t, int pagina) { return crea(L"STAT
 static HWND lbl_quante, lbl_a, lbl_b, lbl_q2, lbl_prompt, lbl_forza, lbl_ntok, lbl_temp, lbl_seme, lbl_orig, lbl_mod,
             lbl_feat4, lbl_et, lbl_sugg, lbl_tutte, lbl_modello, lbl_strato, lbl_corpus;
 
+static void cambia_modello(int mod);
 #include "esplora_token.h"
 
 #define ESEMPIO_A TR(L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\nChe nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\nUgh, it crashed again for the third time today.", L"I'm so frustrated, nothing works and I've tried everything.\r\nI tried a thousand times and it keeps failing, enough!\r\nUgh, the printer is jammed again.\r\nThis is driving me crazy, it never works.\r\nUgh, it crashed again for the third time today.")
@@ -1864,6 +1879,7 @@ static void metti(HWND h, int x, int y, int w, int hh) {
 
 static void aggiorna_esplora(void);
 static void mostra_pagina(int p) {
+    if (p == 4) x_elenca();
     if (p != 4) { x_ferma(); if(G.pagina==4) SetWindowTextW(G.win,L"Sonda"); }
     G.pagina = p;
     if (G.tab) InvalidateRect(G.tab, NULL, FALSE);
@@ -2128,7 +2144,8 @@ static void cambia_modello(int mod) {
     swprintf(b, 16, L"%d", G.strato); ini_scrivi(L"strato", b);
     char p[MAX_PATH];
     if (!percorso_modello(mod, p, sizeof p)) {
-        stato(TR(L"%hs non è sul PC. Premi «Scarica il modello».", L"%hs is not on this PC. Press «Download model»."), CAT[mod].nome);
+        stato(G.pagina == 4 ? TR(L"%hs non è sul PC. Premi «Scarica».", L"%hs is not on this PC. Press «Download».")
+                            : TR(L"%hs non è sul PC. Premi «Scarica il modello».", L"%hs is not on this PC. Press «Download model»."), CAT[mod].nome);
     } else if (G.m && G.modello_caricato == mod) {
         stato(TR(L"%hs pronto.", L"%hs ready."), CAT[mod].nome);
     } else if (avvia(lav_carica, (void *)(intptr_t)mod)) return;
@@ -2226,7 +2243,7 @@ static void cambia_lingua(void) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
     wchar_t cmd[MAX_PATH+96];
-    swprintf(cmd,MAX_PATH+96,L"\"%ls\" %ls",exe,G.pagina!=4?L"":x_remoto()?L"--mistral":x_locale()?L"--sul-pc":L"--token-explorer");
+    swprintf(cmd,MAX_PATH+96,L"\"%ls\" %ls",exe,G.pagina!=4?L"":x_remoto()?L"--mistral":L"--token-explorer");
     if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         DestroyWindow(G.win);
@@ -2268,6 +2285,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetTextColor(dc,fg); SetBkColor(dc,fond);
         return (LRESULT)(edit?V.campo:c==G.stato?V.fondo:GetStockObject(WHITE_BRUSH));
     }
+    case WM_DRAWITEM:
+        if (((DRAWITEMSTRUCT *)lp)->CtlType == ODT_COMBOBOX) { ui_voce((DRAWITEMSTRUCT *)lp); return TRUE; }
+        break;
     case WM_HSCROLL:
         if (G.pagina == 4 && lp) {
             for(int i=0;i<N_SLIDER;i++) if((HWND)lp==X.slider[i]) {
@@ -2282,7 +2302,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             n->hwndFrom==G.sugg || n->hwndFrom==G.tutte)) {
             NMLVCUSTOMDRAW *cd=(NMLVCUSTOMDRAW*)lp;
             if(cd->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-            if(cd->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
+            if(cd->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) { riga_scelta(cd); return CDRF_NOTIFYSUBITEMDRAW; }
             if(cd->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)) {
                 cd->clrTextBk=(cd->nmcd.dwItemSpec%2)?CAMPO:CARTA;
                 cd->clrText=cd->iSubItem?INCHIOSTRO:INDACO;
@@ -2290,6 +2310,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     cd->clrText=cd->iSubItem==3?INDACO:MENTA;
                     cd->clrTextBk=cd->iSubItem==3?LILLA:ACQUA;
                 }
+                if(riga_scelta(cd)) cd->clrTextBk=SCELTA;
             }
             return CDRF_DODEFAULT;
         }
@@ -2423,6 +2444,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             sincronizza_dispositivi();
             aggiorna_tasti();
             if (G.prova_in_coda) { G.prova_in_coda = 0; prova_avvia(); }
+            else if (X.caricato) x_prevedi();
+            X.caricato = 0;
             return 0;
         }
         SetWindowTextW(G.stato, (wchar_t *)lp); free((void *)lp);
@@ -2446,6 +2469,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         barra_carica_finisce(lp >= 0);
         if (G.prova == 8) { DestroyWindow(h); return 0; }
         if (lp >= 0) prepara_nomi();
+        X.caricato = lp >= 0;
         aggiorna_tasti(); aggiorna_etichette_tutte();
         if (G.prova && (lp >= 0 || G.prova == 5)) G.prova_in_coda = 1;
         if (!G.prova && G.pagina == 3 && lp >= 0) aggiorna_esplora();
@@ -2567,11 +2591,11 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     for (int i = 1; i + 1 < argc; i++)
         if (!wcscmp(argv[i], L"--lingua")) { G.lingua_forzata = 1; pt_inglese = !wcscmp(argv[i + 1], L"en"); }
     configura();
-    int carica_subito = 0, apri_token = 0, apri_mistral = 0, apri_locale = 0, prova_w = 0, prova_h = 0;
+    int carica_subito = 0, apri_token = 0, apri_mistral = 0;
+    int prova_w = 0, prova_h = 0;
     for (int i = 1; i < argc; i++)
         if (!wcscmp(argv[i], L"--token-explorer")) apri_token = 1;
         else if (!wcscmp(argv[i], L"--mistral")) apri_mistral = apri_token = 1;
-        else if (!wcscmp(argv[i], L"--sul-pc")) apri_locale = apri_token = 1;
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
         else if (!wcscmp(argv[i], L"--dimensioni")) {
@@ -2598,7 +2622,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     }
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
 
-    if (G.prova && !apri_mistral && !apri_locale) carica_subito = 1;
+    if (G.prova && !apri_mistral) carica_subito = 1;
     if (carica_subito) G.modello_scelto = 1;
     WNDCLASSEXW wc = {sizeof wc};
     wc.lpfnWndProc = proc; wc.hInstance = ist; wc.lpszClassName = L"Sonda";
@@ -2625,11 +2649,15 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     aggiorna_dispositivi();
     riempi_modelli(); riempi_strati(); riempi_corpus();
     if (apri_mistral) {
-        x_sorgente(DWARFSTAR);
+        x_usa_remoto(1);
         SetWindowTextW(X.prompt,TR(L"Dimmi ciò che sai su Salvatore Sanfilippo",L"Tell me what you know about Salvatore Sanfilippo"));
         SetWindowTextW(X.risposta,L"Salvatore Sanfilippo (1");
     }
-    if (apri_locale && !apri_mistral) x_sorgente(SUL_PC);
+    // L'ultimo modello usato in Token Explorer, se non era del catalogo e c'è ancora.
+    if (!apri_mistral && !carica_subito) {
+        char gguf[MAX_PATH]; ini_leggi(L"gguf", "", gguf, sizeof gguf);
+        for (int i = 0; i < X.n_voci; i++) if (X.voci[i].mod < 0 && !_stricmp(X.voci[i].file, gguf)) { x_apri_file(gguf); break; }
+    }
     mostra_pagina(apri_token ? 4 : 0);
     disponi();
     if (G.prova && prova_w && prova_h)
@@ -2652,9 +2680,9 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         stato(TR(L"Verifica l’alias SSH e premi Collega quando il Pod è pronto.",L"Check your SSH alias and click Connect when the Pod is ready."));
         SetFocus(X.risposta); SendMessageW(X.risposta,EM_SETSEL,-1,-1);
     }
-    else if (apri_locale && !carica_subito) {
+    else if (apri_token && x_locale()) {
         if (G.prova == 9) prova_avvia();
-        else if (*X.scelto) SetFocus(X.vai);
+        else SetFocus(X.vai);
     }
     else if (!G.modello_scelto) {
         stato(TR(L"Scegli un modello dal menu in alto per iniziare.", L"Choose a model from the menu at the top to start."));
