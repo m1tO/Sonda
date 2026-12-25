@@ -628,8 +628,10 @@ static void x_finito(void) {
         swprintf(b,140,TR(L"▸  Input del modello   ·   %d / %d token",L"▸  Model input   ·   %d / %d tokens"),
                  X.usati,a->remoto?X.ds.contesto:motore_contesto());
         SetWindowTextW(X.input,b);
-        wchar_t *dove=W(a->calcolo);
-        swprintf(X.calcolo,256,L"llama.cpp   /   %ls",dove); free(dove);
+        if (!a->remoto) {
+            wchar_t *dove=W(a->calcolo);
+            swprintf(X.calcolo,256,L"llama.cpp   /   %ls",dove); free(dove);
+        }
         swprintf(b,140,L"●  Live   ·   %lu ms",(unsigned long)(GetTickCount64()-a->inizio));
         SetWindowTextW(X.live,b);
         x_calcola();
@@ -830,7 +832,8 @@ static void x_sorgente(int s) {
     for (int i=0;i<N_SORGENTI;i++) Button_SetCheck(X.sorgenti[i],i==s?BST_CHECKED:BST_UNCHECKED);
     if (s==X.sorgente) return;
     KillTimer(G.win,TIMER_X); X.attesa=0;
-    if (x_locale()) { motore_chiudi(X.extra); X.extra=NULL; X.calcolo[0]=0; }   // libera la memoria
+    if (x_locale()) { motore_chiudi(X.extra); X.extra=NULL; }   // libera la memoria
+    X.calcolo[0]=0;
     X.sorgente=s;
     if (x_locale()) x_elenca();
     x_svuota(1);
