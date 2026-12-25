@@ -1,8 +1,16 @@
 # Sonda 2.0 per Windows
 
-Applicazione Windows in C con quattro schede (Cosa si accende, Confronta,
-Steering, Esplora feature). Il modello gira con **llama.cpp** e lo SAE è letto direttamente dal
+Applicazione Windows in C con cinque schede (Cosa si accende, Confronta,
+Steering, Esplora feature, Token Explorer). Il modello locale gira con **llama.cpp** e lo SAE è letto direttamente dal
 file `.pt`, senza Python.
+
+## Impostazioni
+
+Il pulsante **Impostazioni** in alto a destra riunisce lingua e zoom. Seleziona **Italiano** o **English** e conferma il riavvio per cambiare lingua. Il riavvio chiude la sessione corrente. I collegamenti di questa versione rispettano la lingua salvata.
+
+Scegli **Riduci**, **Ingrandisci** o **Adatta alla finestra**. Restano disponibili **Ctrl + rotellina**, **Ctrl +**, **Ctrl −** e **Ctrl 0** per tornare alla modalità automatica. Sonda ricorda lo zoom manuale in `sonda.ini`. Lo spazio nella finestra limita lo zoom massimo.
+
+In **Cosa si accende** puoi scorrere con la rotellina i token di una frase lunga. In **Token Explorer** il grafico confronta i primi 40 candidati. L'altezza delle barre segue la radice quadrata del peso relativo per rendere leggibili anche le alternative rare. I colori distinguono i token ammessi in entrambi i profili, in uno solo o in nessuno. La barra sotto ciascun profilo indica la probabilità complessiva conservata dai filtri. La tabella mostra il vocabolario completo e i valori numerici.
 
 ## Avvio
 
@@ -18,6 +26,63 @@ nella finestra. **Ferma** compare solo per interrompere un'operazione che lo con
 come la generazione o la costruzione dell'indice. **Annulla** riguarda i download.
 
 Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare il modello indicato.
+
+## Token Explorer
+
+In alto a destra scegli da dove arriva il modello.
+
+- **Catalogo** usa il modello scelto nel menu di Sonda, lo stesso delle altre schede.
+- **Sul PC · Ollama** elenca i file `.gguf` nella cartella dei modelli (`modelli` in `sonda.ini`) e
+  nelle sue sottocartelle, più i modelli scaricati con Ollama (`OLLAMA_MODELS` oppure
+  `%USERPROFILE%\.ollama\models`). Scegline uno e si carica subito, oppure premi **Carica** per quello già
+  indicato. **Aggiorna** rilegge i file. Sonda li apre in sola lettura con llama.cpp: Ollama può restare
+  spento e le probabilità coprono l'intero vocabolario. Sono esclusi i modelli Ollama con adattatori.
+  Si usa in **Testo libero**. Passando a un'altra sorgente la memoria viene liberata.
+- **DwarfStar** usa un modello su un server via SSH.
+
+**Dal catalogo** avvia `Sonda.exe --token-explorer --modello 0` con Qwen3-1.7B-Base disponibile.
+**Dai file sul PC** avvia `Sonda.exe --sul-pc`.
+In **Testo libero** il secondo campo completa il primo. Scrivi «La capitale dell’Italia è»
+e poi « Roma» con lo spazio iniziale. Il modello prevede cosa viene dopo Roma.
+Puoi modificare entrambi i campi. La previsione si aggiorna dopo una pausa di 300 ms.
+
+**Con Mistral Nano** avvia `Sonda.exe --mistral`. Trovi già l’esempio su Salvatore Sanfilippo.
+Puoi anche selezionare **DwarfStar** nella scheda. Prepara il server con la
+[guida DS4](ds4/LEGGIMI.md) e premi **Collega**. In **Chat · risposta diretta** scrivi
+la domanda dell’utente sopra e, se vuoi, le prime parole della risposta sotto.
+Il modello prosegue da quel punto. Con la risposta vuota vedi le probabilità del primo token.
+**Input del modello** mostra il testo completo e gli ID effettivamente elaborati.
+**Svuota risposta** conserva la domanda, **Svuota tutto** azzera entrambi i campi.
+
+La tabella contiene tutti gli ID del vocabolario in ordine di logit. **Probabilità**
+si riferisce alla temperatura scelta, prima dei filtri. **Relativa** confronta
+ciascun peso con il massimo. A temperatura zero vince un solo token. L'entropia
+in bit è calcolata prima dei filtri. Il punto mediano indica uno spazio, ↵ un
+a capo, `\xNN` un byte. Cerca una sottostringa esatta o usa `#45501` per un ID.
+
+**A** e **B** mostrano le probabilità normalizzate dopo i filtri. Top-K (0 per
+tutti) e Top-P sono comuni. Ogni profilo ha il proprio Min-P. La soglia
+di Top-P usa la massa dei primi K prima di Min-P. Cambiare i parametri riutilizza i logit già ricevuti.
+
+In **Campionamento** puoi scrivere direttamente nelle cinque caselle. Temperatura accetta da 0 a 3, Min-P A e B da 0 a 1, Top-P da 0,01 a 1 e Top-K numeri interi da 0 a 1024 (0 ammette tutti). Puoi usare il punto o la virgola e fino a cinque decimali. I valori validi aggiornano subito i risultati. Il cursore indica la posizione più vicina e il calcolo usa il valore esatto digitato. **Invio** conferma, **Esc** annulla e **Tab** passa al campo successivo. Uscendo da un campo non valido ritrovi il valore precedente. **Ripristina** riporta i cinque parametri ai valori iniziali.
+
+I pulsanti **↓ Cutoff A** e **↓ Cutoff B** portano al separatore dopo l’ultimo token ammesso dal profilo, considerando tutti i filtri. Se le soglie portano allo stesso rango, la riga mostra entrambe le etichette. I separatori non contano come token. Se il filtro di ricerca nasconde l’ultimo ammesso o il profilo comprende tutto il vocabolario, il pulsante corrispondente è disattivato.
+
+**Un token** estrae dal profilo selezionato. **Avvia** continua fino a **Max nuovi token**
+(da 1 a 512) o fino al token di fine. **Ferma** lascia terminare il passo in corso.
+**Genera A** e **Genera B** producono da 1 a 8 continuazioni indipendenti dallo stesso
+punto (4 da 64 token come impostazione iniziale). Con **Varianti** le rileggi.
+Per proseguire da una di esse seleziona il numero e premi **Usa variante**.
+
+Un clic sulla riga mostra ID e logit, un doppio clic aggiunge il token anche se escluso.
+**Annulla token** risale di un passo fra i token aggiunti. In **Rami** fai doppio clic per
+riprendere una sequenza. Le percentuali nei rami si riferiscono alla probabilità prima
+dei filtri al momento della scelta. Le modifiche manuali dei campi, del formato o del
+motore creano un nuovo punto di partenza. La cronologia resta in memoria.
+
+Il limite locale è 2048 token. DS4 usa di base 4096 posizioni e ne riserva una per la
+previsione. La connessione remota riguarda solo Token Explorer.
+Per predisporre il Pod consulta [la guida DS4](ds4/LEGGIMI.md).
 
 ## Cosa si accende
 
@@ -37,7 +102,7 @@ Il primo token è escluso dal riepilogo delle frasi con più token.
 
 ## Accelerazione automatica NVIDIA
 
-A destra delle quattro schede ci sono due riquadri sempre visibili. **Modello** indica
+A destra delle cinque schede ci sono due riquadri sempre visibili. **Modello** indica
 dove sono caricati gli strati, **SAE** indica il dispositivo per la matrice di lettura
 dello strato selezionato. Il testo mostra la configurazione anche tra un calcolo e
 l'altro. «In attesa» indica che il relativo componente non è ancora caricato.
@@ -222,7 +287,7 @@ quando due parole sono quasi alla pari basta un arrotondamento). Le letture (fea
 ## Dati
 
 `%LOCALAPPDATA%\Sonda\sonda.ini` dice dove stanno modelli, SAE, indici, etichette, corpus.
-Gli SAE scaricati dalla app vanno in `%LOCALAPPDATA%\Sonda\sae\`; quelli già scaricati dalla app
+Gli SAE scaricati dalla app vanno in `%LOCALAPPDATA%\Sonda\sae`; quelli già scaricati dalla app
 Python (cache di Hugging Face) vengono trovati e usati senza riscaricarli.
 
 ## Modelli
@@ -251,7 +316,7 @@ Se nella cartella c'è una versione convertita da noi (f32/bf16) la app usa quel
 `sonda_tui.c` è Sonda dentro un terminale, in stile btop: riquadri con gli angoli arrotondati,
 barre a quadratini, colori a 24 bit. Usa [termbox2](https://github.com/termbox/termbox2)
 (un solo file, già incluso) e funziona in ogni terminale moderno, anche via SSH.
-Ha le stesse quattro schede della finestra:
+Ha le prime quattro schede della finestra.
 
 1. **Cosa si accende**: la mappa rosa dei token, la tabella delle feature con i nomi [NP] e un grafico
    a colonne della feature scelta su tutti i token.
@@ -297,7 +362,7 @@ L'indice viene creato se manca. La prova seguente mostra la feature 825 nel camp
 .\dist\Sonda.exe --prova 4 --foto web.bmp --modello 0 --strato 14 --corpus web --feature 825
 ```
 
-Per confrontare due indici dello stesso modello e strato usa lo script facoltativo da `c\`.
+Per confrontare due indici dello stesso modello e strato usa lo script facoltativo da `c`.
 Il confronto base richiede solo Python. Con `--tokenizer percorso\tokenizer.json --ipotesi file.csv`
 serve anche il pacchetto `tokenizers` e il tokenizer del modello. Il CSV propone token
 ricorrenti fra i picchi e lascia intatto `etichette.json`.

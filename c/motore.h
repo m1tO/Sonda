@@ -24,6 +24,15 @@ int  motore_tokenizza(Motore *m, const char *testo, int32_t *tok, int max);
 // Il pezzo di testo di un token, in UTF-8 (puo' essere mezzo carattere). Restituisce i byte.
 int  motore_pezzo(Motore *m, int32_t tok, char *buf, int n);
 
+// Token Explorer. Il puntatore ai logit resta valido fino al prossimo decode.
+int motore_vocabolario(const Motore *m);
+int motore_fine(const Motore *m, int32_t id);
+int motore_voce(const Motore *m, int32_t id, char *buf, int cap);
+int motore_contesto(void);
+const int32_t *motore_input(Motore *m);
+const float *motore_prevedi(Motore *m, const char *prompt, const int32_t *scelte,
+                            int n_scelte, int *usati);
+
 // Fa passare i token nel modello e restituisce i vettori dello strato:
 // n_tok x n_embd numeri (da liberare con free). NULL se qualcosa va storto.
 float *motore_leggi(Motore *m, const int32_t *tok, int n_tok, int strato);

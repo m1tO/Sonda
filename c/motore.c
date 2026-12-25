@@ -50,6 +50,8 @@ struct Motore {
     char calcolo[256];
     Cattura cat;
     Modifica mod;
+    int32_t prefisso[N_CTX];
+    int n_prefisso;
 };
 
 static bool gancio_gen(struct ggml_tensor *t, bool ask, void *ud) {
@@ -277,6 +279,42 @@ int motore_pezzo(Motore *m, int32_t tok, char *buf, int n) {
 
 static void pulisci(struct llama_context *c) { llama_memory_clear(llama_get_memory(c), true); }
 
+int motore_vocabolario(const Motore *m) { return m->n_vocab; }
+int motore_fine(const Motore *m, int32_t id) { return llama_vocab_is_eog(m->vocab, id); }
+int motore_voce(const Motore *m, int32_t id, char *buf, int cap) {
+    return llama_token_to_piece(m->vocab, id, buf, cap, 0, true);
+}
+
+// Il prompt si tokenizza da solo. I token scelti si passano per ID: concatenare
+// il testo e ritokenizzarlo potrebbe fondere due token o perdere un byte UTF-8.
+int motore_contesto(void) { return N_CTX; }
+const int32_t *motore_input(Motore *m) { return m->prefisso; }
+const float *motore_prevedi(Motore *m, const char *prompt, const int32_t *scelte,
+                            int n_scelte, int *usati) {
+    int32_t tok[N_CTX];
+    *usati = 0;
+    if (n_scelte < 0 || n_scelte >= N_CTX) return NULL;
+    int n = llama_tokenize(m->vocab, prompt, (int)strlen(prompt), tok, N_CTX, true, false);
+    if (n <= 0 || n + n_scelte > N_CTX) return NULL;
+    for (int i = 0; i < n_scelte; i++) {
+        if (scelte[i] < 0 || scelte[i] >= m->n_vocab) return NULL;
+        tok[n++] = scelte[i];
+    }
+    *usati = n;
+    int da = m->n_prefisso;
+    if (!da || da >= n || memcmp(tok, m->prefisso, da * sizeof *tok)) {
+        pulisci(m->gen);
+        m->mod.fn = NULL;
+        llama_set_adapter_cvec(m->gen, NULL, 0, m->n_embd, 0, 0);
+        da = 0;
+    }
+    m->n_prefisso = 0;
+    if (llama_decode(m->gen, llama_batch_get_one(tok + da, n - da))) return NULL;
+    memcpy(m->prefisso, tok, n * sizeof *tok);
+    m->n_prefisso = n;
+    return llama_get_logits_ith(m->gen, -1);
+}
+
 float *motore_leggi(Motore *m, const int32_t *tok, int n_tok, int strato) {
     if (n_tok <= 0 || n_tok > 1024 || strato < 0 || strato >= m->n_strati) return NULL;
     pulisci(m->ctx);
@@ -376,6 +414,7 @@ int motore_chat(Motore *m, const char *domanda, int max_nuovi, char *out, int n_
 static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *vettore,
                       int max_nuovi, float temperatura, uint32_t seme, float penalita,
                       MotorePezzo su_pezzo, void *ud, volatile int *stop) {
+    m->n_prefisso = 0;
     pulisci(m->gen);
     m->mod.pos = 0;
     float *cv = NULL;

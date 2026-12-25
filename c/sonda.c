@@ -1,7 +1,7 @@
 // Sonda: guardare dentro i modelli Qwen con gli sparse autoencoder di Qwen-Scope.
 // Finestra Windows in C puro. Il modello gira con llama.cpp (motore.c), lo SAE con sae.c.
 //
-// Quattro schede come app.py: Cosa si accende, Confronta, Steering, Esplora feature.
+// Cinque schede: Cosa si accende, Confronta, Steering, Esplora feature, Token Explorer.
 // In alto: modello, strato, download degli SAE (anche tutti gli strati, in sottofondo).
 
 #define WIN32_LEAN_AND_MEAN
@@ -50,7 +50,7 @@ enum {
     ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_MODO_SP, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
     ID_ORIG, ID_MOD, ID_INFO3,
     ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
-    ID_CORPUS, ID_LINGUA, ID_NOMINA,
+    ID_CORPUS, ID_LINGUA, ID_NOMINA, ID_IMPOSTAZIONI,
 };
 
 // ------------------------------------------------------------------ stato
@@ -77,10 +77,10 @@ static struct {
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
     HWND prompt, modo_f, modo_ab, modo_sp, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
-    HWND cb_corpus, bt_lingua, nomina;
+    HWND cb_corpus, impostazioni, nomina;
     Motore *nominatore;      // il piccolo modello "istruito" che propone i nomi delle feature
     int lingua_forzata, prova_spegni, ultimo_spegni;
-    Ctl ctl[96]; int n_ctl;
+    Ctl ctl[180]; int n_ctl;
     HFONT font, font_b, font_mono, font_mono_b, font_titolo;
     double S;                  // scala DPI
     int pagina;
@@ -119,7 +119,7 @@ static struct {
     // barra del caricamento del modello: millesimi letti (-1 = prepara i contesti), dal thread che carica
     volatile LONG carica_av; volatile LONG64 carica_byte; int carica_vis, carica_ok; double carica_t0, carica_vista, carica_fine;
     wchar_t carica_nome[64];
-    int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature, *prova_cerca;
+    int prova, prova_in_coda; wchar_t foto[MAX_PATH]; const wchar_t *prova_testo, *prova_feature, *prova_cerca, *prova_forza;
 } G;
 
 // ------------------------------------------------------------------ utilita'
@@ -1046,7 +1046,7 @@ static void avvia_download(int tutti) {
 }
 
 // ================================================================== disegno: calore ed esempi
-#define ROSA RGB(255, 46, 110)
+#define ROSA RGB(192, 34, 96)
 static COLORREF mescola(COLORREF a, COLORREF b, double t) {
     return RGB((int)(GetRValue(a) * (1 - t) + GetRValue(b) * t), (int)(GetGValue(a) * (1 - t) + GetGValue(b) * t),
                (int)(GetBValue(a) * (1 - t) + GetBValue(b) * t));
@@ -1057,7 +1057,7 @@ static float valore_di(const Analisi *an, int t, int f) {
 }
 
 typedef struct { RECT r; } Scatola;
-static Scatola *scatole; static int n_scatole;
+static Scatola *scatole; static int n_scatole, riga_token, max_riga_token;
 
 // Dispone i token come parole su righe (va a capo quando non c'e' spazio).
 static void disponi_token(HDC dc, int larghezza, int top) {
@@ -1182,7 +1182,7 @@ static LRESULT CALLBACK proc_casella_frase(HWND h, UINT msg, WPARAM wp, LPARAM l
         RECT rc; SendMessageW(h, EM_GETRECT, 0, (LPARAM)&rc);
         SelectObject(dc, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(140, 140, 140));
+        SetTextColor(dc, RGB(84, 96, 123));
         DrawTextW(dc, TR(L"Scrivi qui la frase da analizzare, poi premi «Analizza».", L"Type the sentence to analyze here, then press «Analyze»."), -1, &rc, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
         ReleaseDC(h, dc);
     }
@@ -1200,7 +1200,7 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, G.font);
-        SetTextColor(dc, RGB(110, 110, 110));
+        SetTextColor(dc, RGB(76,88,114));
         wchar_t testa[512];
         if (!G.an) swprintf(testa, 512, TR(L"Qui compaiono i token della frase, colorati in rosa secondo la feature scelta.", L"The sentence's tokens show up here, tinted pink by the chosen feature."));
         else {
@@ -1214,11 +1214,34 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RECT rt = {px(8), px(4), rc.right - px(8), px(4) + px(20)};
         DrawTextW(dc, testa, -1, &rt, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         if (G.an) {
-            disponi_token(dc, rc.right, px(28));
+            int alto=px(28), basso=rc.bottom-(rc.bottom>px(98)?px(22):0);
+            disponi_token(dc, rc.right-px(12), alto);
+            int passo=n_scatole?scatole[0].r.bottom-alto+px(4):px(30);
+            int righe=n_scatole?1+(scatole[n_scatole-1].r.top-alto)/passo:0;
+            int visibili=(basso-alto+px(4))/passo;
+            if(visibili<1) visibili=1;
+            max_riga_token=righe>visibili?righe-visibili:0;
+            if(riga_token>max_riga_token) riga_token=max_riga_token;
+            if(max_riga_token) {
+                int pista=basso-alto, cursore=(int)fmax(px(9),pista*visibili/righe);
+                int y=alto+riga_token*(pista-cursore)/max_riga_token;
+                RECT traccia={rc.right-px(7),alto,rc.right-px(2),basso};
+                SetDCBrushColor(dc,RGB(227,230,242)); FillRect(dc,&traccia,GetStockObject(DC_BRUSH));
+                traccia.top=y; traccia.bottom=y+cursore;
+                SetDCBrushColor(dc,RGB(98,86,199)); FillRect(dc,&traccia,GetStockObject(DC_BRUSH));
+            }
+            int prima=SaveDC(dc);
+            IntersectClipRect(dc,0,alto,rc.right,basso);
+            for (int i=0;i<n_scatole;i++) {
+                RECT *r=&scatole[i].r;
+                OffsetRect(r,0,-riga_token*passo);
+                if(r->top<alto || r->top>=alto+visibili*passo) SetRectEmpty(r);
+            }
             float m = 0;
             for (int i = 1; i < G.an->n; i++) { float v = valore_di(G.an, i, G.feat_sel); if (v > m) m = v; }
             if (m <= 0) m = 1;
             for (int i = 0; i < G.an->n; i++) {
+                if(IsRectEmpty(&scatole[i].r)) continue;
                 float v = valore_di(G.an, i, G.feat_sel);
                 double a = i == 0 ? 0 : fmin(1.0, fmax(0.0, v / m));
                 COLORREF fondo = i == 0 ? RGB(236, 236, 236) : mescola(RGB(246, 246, 248), ROSA, a);
@@ -1233,7 +1256,8 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetTextColor(dc, i == 0 ? RGB(150, 150, 150) : a > 0.55 ? RGB(255, 255, 255) : RGB(30, 30, 30));
                 DrawTextW(dc, G.an->pezzi[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
-            if (G.tok_sopra >= 0 && G.tok_sopra < G.an->n) {
+            RestoreDC(dc,prima);
+            if (rc.bottom>px(98) && G.tok_sopra >= 0 && G.tok_sopra < G.an->n) {
                 wchar_t b[256], v[32];
                 swprintf(v, 32, L"%.2f", valore_di(G.an, G.tok_sopra, G.feat_sel)); virgola(v);
                 if (G.tok_sopra == 0) swprintf(b, 256, TR(L"«%ls» primo token: pozzo dell'attenzione, escluso", L"«%ls» first token: attention sink, left out"), G.an->pezzi[0]);
@@ -1257,6 +1281,14 @@ static LRESULT CALLBACK proc_calore(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         TRACKMOUSEEVENT te = {sizeof te, TME_LEAVE, h, 0}; TrackMouseEvent(&te);
         return 0;
     }
+    case WM_MOUSEWHEEL:
+        if(G.an && max_riga_token) {
+            riga_token+=GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1;
+            if(riga_token<0) riga_token=0;
+            if(riga_token>max_riga_token) riga_token=max_riga_token;
+            G.tok_sopra=-1; InvalidateRect(h,NULL,FALSE);
+        }
+        return 0;
     case WM_MOUSELEAVE: G.tok_sopra = -1; InvalidateRect(h, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -1288,18 +1320,20 @@ static LRESULT CALLBACK proc_esempi(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
         SetBkMode(dc, TRANSPARENT);
         if (e) {
-            SelectObject(dc, G.font); SetTextColor(dc, RGB(90, 90, 90));
-            RECT rt = {px(8), px(4), rc.right - px(8), px(44)};
-            DrawTextW(dc, e->titolo, -1, &rt, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, G.font); SetTextColor(dc, RGB(76,88,114));
+            RECT rt = {px(8), px(4), rc.right - px(8), px(50)};
+            const wchar_t *titolo=e->titolo[0]?e->titolo:
+                TR(L"Seleziona una feature per vedere in quali frasi si attiva.", L"Select a feature to see which sentences activate it.");
+            DrawTextW(dc, titolo, -1, &rt, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
             SelectObject(dc, G.font_mono);
             TEXTMETRICW tm; GetTextMetricsW(dc, &tm);
-            int rh = tm.tmHeight + px(10), y = px(48) - e->scroll * rh;
+            int rh = tm.tmHeight + px(10), y = px(51) - e->scroll * rh;
             for (int i = 0; i < e->n; i++, y += rh) {
-                if (y + rh < px(48)) continue;
+                if (y < px(51)) continue;
                 if (y > rc.bottom) break;
                 RigaEsempio *r = &e->r[i];
-                HPEN pen = CreatePen(PS_SOLID, 1, RGB(232, 232, 236)); SelectObject(dc, pen);
-                MoveToEx(dc, 0, y + rh - 1, NULL); LineTo(dc, rc.right, y + rh - 1); DeleteObject(pen);
+                HPEN pen = CreatePen(PS_SOLID, 1, RGB(232, 232, 236)); HGDIOBJ prev=SelectObject(dc, pen);
+                MoveToEx(dc, 0, y + rh - 1, NULL); LineTo(dc, rc.right, y + rh - 1); SelectObject(dc,prev); DeleteObject(pen);
                 wchar_t v[32]; swprintf(v, 32, L"%.1f", r->v); virgola(v);
                 SelectObject(dc, G.font_mono_b); SetTextColor(dc, ROSA);
                 RECT rv = {px(8), y, px(64), y + rh}; DrawTextW(dc, v, -1, &rv, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1316,9 +1350,9 @@ static LRESULT CALLBACK proc_esempi(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     RECT rp = {x, y + px(3), x + sz.cx + px(4), y + rh - px(3)};
                     if (j == r->hit) {
                         HBRUSH br = CreateSolidBrush(ROSA); HPEN p2 = CreatePen(PS_SOLID, 1, ROSA);
-                        SelectObject(dc, br); SelectObject(dc, p2);
+                        HGDIOBJ prebr=SelectObject(dc, br), prepen=SelectObject(dc, p2);
                         RoundRect(dc, rp.left, rp.top, rp.right, rp.bottom, px(5), px(5));
-                        DeleteObject(br); DeleteObject(p2);
+                        SelectObject(dc,prebr); SelectObject(dc,prepen); DeleteObject(br); DeleteObject(p2);
                         SelectObject(dc, G.font_mono_b); SetTextColor(dc, RGB(255, 255, 255));
                     } else { SelectObject(dc, G.font_mono); SetTextColor(dc, RGB(40, 40, 40)); }
                     DrawTextW(dc, r->pezzi[j], -1, &rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -1327,7 +1361,7 @@ static LRESULT CALLBACK proc_esempi(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
-        DeleteObject(bm); DeleteDC(dc);
+        DeleteDC(dc); DeleteObject(bm);
         EndPaint(h, &ps);
         return 0;
     }
@@ -1401,16 +1435,6 @@ static void lv_colonne(HWND lv, const wchar_t **titoli, const int *larg, int n) 
         SendMessageW(lv, LVM_INSERTCOLUMNW, i, (LPARAM)&c);
     }
     SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
-}
-// l'ultima colonna (l'etichetta) prende tutto lo spazio che resta: i nomi di Neuronpedia sono lunghi
-static void lv_ultima_riempie(HWND lv) {
-    HWND hd = (HWND)SendMessageW(lv, LVM_GETHEADER, 0, 0);
-    int n = (int)SendMessageW(hd, HDM_GETITEMCOUNT, 0, 0), somma = 0;
-    if (n < 2) return;
-    for (int i = 0; i < n - 1; i++) somma += (int)SendMessageW(lv, LVM_GETCOLUMNWIDTH, i, 0);
-    RECT r; GetClientRect(lv, &r);
-    int w = r.right - somma; if (w < px(120)) w = px(120);
-    SendMessageW(lv, LVM_SETCOLUMNWIDTH, n - 1, w);
 }
 static void lv_riga(HWND lv, int riga, LPARAM dato, int n, ...) {
     va_list a; va_start(a, n);
@@ -1539,20 +1563,20 @@ static void scegli_feature(int f) {
 }
 
 // ================================================================== schede colorate
-// Una striscia disegnata a mano: ogni scheda ha il suo colore, quella aperta e' piena,
-// e sotto corre una riga dello stesso colore per far capire in che scheda si e'.
-static const wchar_t *NOMI_SCHEDE_IT[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature"};
-static const wchar_t *NOMI_SCHEDE_EN[] = {L"What lights up", L"Compare", L"Steering", L"Explore features"};
+// Navigazione comune alle cinque viste.
+static const wchar_t *NOMI_SCHEDE_IT[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature", L"Token Explorer"};
+static const wchar_t *NOMI_SCHEDE_EN[] = {L"What lights up", L"Compare", L"Steering", L"Explore features", L"Token Explorer"};
 #define NOMI_SCHEDE (pt_inglese ? NOMI_SCHEDE_EN : NOMI_SCHEDE_IT)
-static const COLORREF COLORI_SCHEDE[] = {RGB(255, 46, 110), RGB(0, 122, 255), RGB(255, 140, 0), RGB(0, 175, 110)};
-static RECT rett_schede[4];
+
+#define N_SCHEDE ((int)(sizeof NOMI_SCHEDE_IT / sizeof NOMI_SCHEDE_IT[0]))
+static RECT rett_schede[N_SCHEDE];
 static int scheda_sopra = -1;
 static void mostra_pagina(int p);
 
 // Il riquadro ha uno spazio riservato sulla destra della striscia delle schede.
 static wchar_t testo_modello[80], testo_sae[48];
 static void aggiorna_dispositivi(void) {
-    const wchar_t *nomi[] = {TR(L"In attesa", L"Idle"), TR(L"Caricamento…", L"Loading…"), TR(L"CPU (processore)", L"CPU (processor)"), L"GPU (CUDA)", L"CPU + GPU"};
+    const wchar_t *nomi[] = {TR(L"In attesa", L"Idle"), TR(L"Caricamento…", L"Loading…"), L"CPU", L"GPU (CUDA)", L"CPU + GPU"};
     if (G.disp_modello == MISTO)
         swprintf(testo_modello, 80, TR(L"CPU + GPU  ·  %d/%d strati su GPU", L"CPU + GPU  ·  %d/%d layers on GPU"), G.blocchi_gpu, G.strati_totali);
     else wcscpy(testo_modello, nomi[G.disp_modello]);
@@ -1560,6 +1584,7 @@ static void aggiorna_dispositivi(void) {
     wchar_t testo[180];
     swprintf(testo, 180, TR(L"Modello · %ls   |   SAE · %ls", L"Model · %ls   |   SAE · %ls"), testo_modello, testo_sae);
     SetWindowTextW(G.tab, testo);
+    InvalidateRect(G.win,NULL,FALSE);
     InvalidateRect(G.tab, NULL, FALSE);
 
     wchar_t titolo[512]; wcscpy(titolo, TR(L"Sonda · dentro i modelli Qwen", L"Sonda · inside Qwen models"));
@@ -1584,12 +1609,15 @@ static void sincronizza_dispositivi(void) {
     aggiorna_dispositivi();
 }
 
+#include "tema.h"
+
 static void disegna_dispositivo(HDC dc, RECT r, const wchar_t *nome, const wchar_t *valore, Dispositivo tipo) {
     static const COLORREF colori[] = {
         RGB(80, 93, 110), RGB(149, 83, 6), RGB(19, 83, 166), RGB(0, 112, 71), RGB(106, 57, 175)
     };
     COLORREF c = colori[tipo];
     int salvataggio = SaveDC(dc);
+    SetBkMode(dc,TRANSPARENT);
     SelectObject(dc, GetStockObject(DC_BRUSH));
     SelectObject(dc, GetStockObject(DC_PEN));
     SetDCBrushColor(dc, mescola(c, RGB(255,255,255), 0.91));
@@ -1613,17 +1641,6 @@ static void disegna_dispositivo(HDC dc, RECT r, const wchar_t *nome, const wchar
     RestoreDC(dc, salvataggio);
 }
 
-static void calcola_schede(HWND h, HDC dc) {
-    SelectObject(dc, G.font_b);
-    int x = 0;
-    RECT rc; GetClientRect(h, &rc);
-    for (int i = 0; i < 4; i++) {
-        SIZE sz; GetTextExtentPoint32W(dc, NOMI_SCHEDE[i], (int)wcslen(NOMI_SCHEDE[i]), &sz);
-        int w = sz.cx + px(36);
-        SetRect(&rett_schede[i], x, 0, x + w, rc.bottom - px(3));
-        x += w + px(6);
-    }
-}
 static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_SIZE: InvalidateRect(h, NULL, FALSE); return 0;
@@ -1633,28 +1650,7 @@ static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom);
         HGDIOBJ vecchia = SelectObject(dc, bm);
         FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
-        calcola_schede(h, dc);
-        SetBkMode(dc, TRANSPARENT);
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        for (int i = 0; i < 4; i++) {
-            COLORREF c = COLORI_SCHEDE[i];
-            int attiva = i == G.pagina, sopra = i == scheda_sopra && !attiva;
-            HBRUSH b = CreateSolidBrush(attiva ? c : mescola(c, RGB(255, 255, 255), sopra ? 0.72 : 0.86));
-            HGDIOBJ vecchio = SelectObject(dc, b);
-            RECT r = rett_schede[i];
-            // angoli arrotondati in alto, dritti in basso (attaccati alla riga)
-            RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + px(8), px(12), px(12));
-            SelectObject(dc, vecchio);
-            DeleteObject(b);
-            SetTextColor(dc, attiva ? RGB(255, 255, 255) : mescola(c, RGB(0, 0, 0), 0.35));
-            DrawTextW(dc, NOMI_SCHEDE[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-        RECT sae = {rc.right - px(208), 0, rc.right, rc.bottom - px(6)};
-        RECT modello = {sae.left - px(G.disp_modello == MISTO ? 356 : 242), 0, sae.left - px(6), sae.bottom};
-        disegna_dispositivo(dc, modello, TR(L"Modello", L"Model"), testo_modello, G.disp_modello);
-        disegna_dispositivo(dc, sae, L"SAE", testo_sae, G.disp_sae);
-        RECT riga = {0, rc.bottom - px(3), rc.right, rc.bottom};
-        HBRUSH br = CreateSolidBrush(COLORI_SCHEDE[G.pagina]); FillRect(dc, &riga, br); DeleteObject(br);
+        navigazione(dc,rc);
         BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
         SelectObject(dc, vecchia);
         DeleteObject(bm); DeleteDC(dc);
@@ -1663,7 +1659,7 @@ static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
         POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)}; int s = -1;
-        for (int i = 0; i < 4; i++) if (PtInRect(&rett_schede[i], p)) s = i;
+        for (int i = 0; i < N_SCHEDE; i++) if (PtInRect(&rett_schede[i], p)) s = i;
         if (s != scheda_sopra) { scheda_sopra = s; InvalidateRect(h, NULL, FALSE); }
         TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
         return 0;
@@ -1672,7 +1668,7 @@ static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, (LPCWSTR)(scheda_sopra >= 0 ? IDC_HAND : IDC_ARROW))); return TRUE;
     case WM_LBUTTONDOWN: {
         POINT p = {(short)LOWORD(lp), (short)HIWORD(lp)};
-        for (int i = 0; i < 4; i++) if (PtInRect(&rett_schede[i], p) && i != G.pagina) { mostra_pagina(i); InvalidateRect(h, NULL, FALSE); }
+        for (int i = 0; i < N_SCHEDE; i++) if (PtInRect(&rett_schede[i], p) && i != G.pagina) { mostra_pagina(i); InvalidateRect(h, NULL, FALSE); }
         return 0;
     }
     }
@@ -1693,6 +1689,7 @@ static void riempi_strati(void) {
             else swprintf(b, 96, TR(L"Strato %d · con i nomi · da scaricare", L"Layer %d · with names · to download"), s);
             SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b); continue;
         }
+        else if (ok) { /* "pronto", scritto sopra */ }
         else if (v->gb_strato < 1) swprintf(b, 96, TR(L"Strato %d · da scaricare (%.0f MB)", L"Layer %d · to download (%.0f MB)"), s, v->gb_strato * 1000);
         else { swprintf(b, 96, TR(L"Strato %d · da scaricare (%.2f GB)", L"Layer %d · to download (%.2f GB)"), s, v->gb_strato); virgola(b); }
         SendMessageW(G.cb_strato, CB_ADDSTRING, 0, (LPARAM)b);
@@ -1714,12 +1711,14 @@ static void riempi_modelli(void) {
 }
 
 static void disponi(void);
+static void x_tasti(int pronto);
 static void aggiorna_tasti(void) {
     int occ = G.occupato != 0, dl = G.scaricando != 0;
     int in_coda = G.modello_in_coda >= 0;
     char percorso[MAX_PATH];
     int locale = G.modello_scelto && percorso_modello(G.modello, percorso, sizeof percorso);
     int pronto = G.modello_scelto && !occ && G.m && G.modello == G.modello_caricato;
+    x_tasti(pronto);
     EnableWindow(G.analizza, pronto);
     EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
     EnableWindow(G.indice_bt, pronto);
@@ -1742,7 +1741,8 @@ static void aggiorna_tasti(void) {
 }
 
 static HWND crea(const wchar_t *cls, const wchar_t *t, DWORD stile, DWORD ex, int id, int pagina) {
-    HWND h = CreateWindowExW(ex, cls, t, WS_CHILD | stile, 0, 0, 10, 10, G.win, (HMENU)(intptr_t)id, G.ist, NULL);
+    if (!lstrcmpiW(cls,WC_LISTVIEWW)) stile |= LVS_SHAREIMAGELISTS;
+    HWND h = CreateWindowExW(ex & ~WS_EX_CLIENTEDGE, cls, t, WS_CHILD | stile, 0, 0, 10, 10, G.win, (HMENU)(intptr_t)id, G.ist, NULL);
     G.ctl[G.n_ctl++] = (Ctl){h, pagina};
     return h;
 }
@@ -1751,22 +1751,7 @@ static HWND etichetta_statica(const wchar_t *t, int pagina) { return crea(L"STAT
 static HWND lbl_quante, lbl_a, lbl_b, lbl_q2, lbl_prompt, lbl_forza, lbl_ntok, lbl_temp, lbl_seme, lbl_orig, lbl_mod,
             lbl_feat4, lbl_et, lbl_sugg, lbl_tutte, lbl_modello, lbl_strato, lbl_corpus;
 
-static void crea_font(void) {
-    if (G.font) { DeleteObject(G.font); DeleteObject(G.font_b); DeleteObject(G.font_mono); DeleteObject(G.font_mono_b); DeleteObject(G.font_titolo); }
-    int h = -px(13);
-    G.font = CreateFontW(h, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.font_b = CreateFontW(h, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.font_titolo = CreateFontW(-px(14), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.font_mono = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
-    G.font_mono_b = CreateFontW(-px(14), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
-    for (int i = 0; i < G.n_ctl; i++) SendMessageW(G.ctl[i].h, WM_SETFONT, (WPARAM)G.font, TRUE);
-    SendMessageW(G.tab, WM_SETFONT, (WPARAM)G.font, TRUE);
-    SendMessageW(G.testo, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
-    SendMessageW(G.prompt, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
-    SendMessageW(G.orig, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
-    SendMessageW(G.mod, WM_SETFONT, (WPARAM)G.font_mono, TRUE);
-    SendMessageW(G.titolo1, WM_SETFONT, (WPARAM)G.font_b, TRUE);
-}
+#include "esplora_token.h"
 
 #define ESEMPIO_A TR(L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\nChe nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\nUgh, it crashed again for the third time today.", L"I'm so frustrated, nothing works and I've tried everything.\r\nI tried a thousand times and it keeps failing, enough!\r\nUgh, the printer is jammed again.\r\nThis is driving me crazy, it never works.\r\nUgh, it crashed again for the third time today.")
 #define ESEMPIO_B TR(L"Sono tranquillo, funziona tutto.\r\nHo provato una volta ed e' andato subito, perfetto.\r\nChe bello, la stampante ha stampato al primo colpo.\r\nI'm calm, everything works and I'm happy with it.\r\nIt ran smoothly again for the third time today.", L"I'm calm, everything works and I'm happy with it.\r\nI tried once and it worked right away, perfect.\r\nGreat, the printer printed on the first try.\r\nThis is so relaxing, it always works.\r\nIt ran smoothly again for the third time today.")
@@ -1836,7 +1821,7 @@ static void crea_controlli(void) {
     G.seme = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_SEME, 2);
     G.genera = crea(L"BUTTON", TR(L"Genera", L"Generate"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_GENERA, 2);
     G.ferma = crea(L"BUTTON", TR(L"Ferma", L"Stop"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_FERMA, -1);
-    G.bt_lingua = crea(L"BUTTON", TR(L"English", L"Italiano"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_LINGUA, -1);
+    G.impostazioni = crea(L"BUTTON", TR(L"Impostazioni  ▾", L"Settings  ▾"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_IMPOSTAZIONI, -1);
     G.info3 = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_INFO3, 2);
     lbl_orig = etichetta_statica(TR(L"Originale", L"Original"), 2);
     lbl_mod = etichetta_statica(TR(L"Con steering", L"With steering"), 2);
@@ -1863,106 +1848,29 @@ static void crea_controlli(void) {
     lbl_tutte = etichetta_statica(TR(L"Etichette salvate per questo modello", L"Labels saved for this model"), 3);
     G.tutte = crea(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_TUTTE, 3);
     { const wchar_t *t[] = {TR(L"strato", L"layer"), L"feature", TR(L"etichetta", L"label")}; int l[] = {55, 70, 300}; lv_colonne(G.tutte, t, l, 3); }
+    x_crea();
 }
 
-static void metti(HWND h, int x, int y, int w, int hh) { SetWindowPos(h, NULL, x, y, w < 0 ? 0 : w, hh < 0 ? 0 : hh, SWP_NOZORDER | SWP_NOACTIVATE); }
-
-static void disponi(void) {
-    RECT rc; GetClientRect(G.win, &rc);
-    int W_ = rc.right, H_ = rc.bottom, m = px(10), rh = px(26), y = m;
-    // barra in alto
-    int x = m;
-    metti(lbl_modello, x, y, px(52), rh); x += px(54);
-    metti(G.cb_modello, x, y, px(300), px(300)); x += px(304);
-    metti(G.bt_modello, x, y, px(128), rh); x += px(140);
-    metti(lbl_strato, x, y, px(40), rh); x += px(42);
-    metti(G.cb_strato, x, y, px(250), px(400)); x += px(254);
-    metti(G.bt_tutti, x, y, px(160), rh); x += px(164);
-    metti(G.bt_annulla, x, y, px(70), rh);
-    metti(G.bt_lingua, W_ - m - px(76), y, px(76), rh);
-    metti(G.ferma, W_ - m - px(76) - px(8) - px(70), y, px(70), rh);
-    y += rh + px(6);
-    int xb = G.scaricando ? px(170) : 0;
-    metti(G.barra, m, y + px(4), px(160), px(12));
-    metti(G.stato, m + xb, y, W_ - 2 * m - xb, px(20));
-    metti(G.carica, m, y, W_ - 2 * m, px(20));
-    if (G.scaricando) {} // la barra si sovrappone solo al posto libero in alto
-    y += px(24);
-    int ht = px(34);
-    metti(G.tab, m, y, W_ - 2 * m, ht);
-    int L = m, T = y + ht + px(8), R = W_ - m, B = H_ - m, Wd = R - L;
-
-    // 1
-    int dx = px(150);
-    metti(G.testo, L, T, Wd - dx - px(8), px(56));
-    metti(lbl_quante, R - dx, T, px(95), rh); metti(G.quante, R - px(50), T, px(50), rh);
-    metti(G.analizza, R - dx, T + px(30), dx, rh);
-    int yc = T + px(64);
-    metti(G.calore, L, yc, Wd, px(104));
-    int yl = yc + px(112);
-    int wl = (int)(Wd * 0.5);
-    metti(G.titolo1, L, yl, wl - px(136) - px(158), rh);
-    metti(G.cerca1, L + wl - px(136) - px(150), yl, px(150), rh);
-    metti(G.estendi, L + wl - px(128), yl, px(128), rh);
-    metti(G.lista1, L, yl + rh + px(4), wl, B - yl - rh - px(4)); lv_ultima_riempie(G.lista1);
-    metti(G.esempi1, L + wl + px(8), yl, Wd - wl - px(8), B - yl);
-
-    // 2
-    int hg = (B - T) * 2 / 5, wg = (Wd - px(8)) / 2;
-    if (hg > px(150)) hg = px(150);
-    metti(lbl_a, L, T, wg, px(20)); metti(lbl_b, L + wg + px(8), T, wg, px(20));
-    metti(G.gruppo_a, L, T + px(22), wg, hg); metti(G.gruppo_b, L + wg + px(8), T + px(22), wg, hg);
-    int y2 = T + px(22) + hg + px(8);
-    metti(lbl_q2, L, y2, px(100), rh); metti(G.quante2, L + px(102), y2, px(50), rh); metti(G.confronta, L + px(162), y2, px(120), rh);
-    metti(G.lista2, L, y2 + rh + px(8), Wd, B - y2 - rh - px(8));
-
-    // 3
-    metti(lbl_prompt, L, T, px(60), px(20));
-    metti(G.prompt, L, T + px(22), Wd, px(48));
-    int y3 = T + px(78);
-    x = L;
-    metti(G.modo_f, x, y3, px(130), rh); x += px(132);
-    metti(G.feat3, x, y3, px(70), rh); x += px(84);
-    metti(G.modo_ab, x, y3, px(240), rh); x += px(250);
-    metti(G.modo_sp, x, y3, px(300), rh);
-    y3 += rh + px(8); x = L;
-    metti(lbl_forza, x, y3, px(160), rh); x += px(162); metti(G.forza, x, y3, px(60), rh); x += px(74);
-    metti(lbl_ntok, x, y3, px(40), rh); x += px(42); metti(G.ntok, x, y3, px(50), rh); x += px(64);
-    metti(lbl_temp, x, y3, px(80), rh); x += px(82); metti(G.temp, x, y3, px(50), rh); x += px(64);
-    metti(lbl_seme, x, y3, px(38), rh); x += px(40); metti(G.seme, x, y3, px(60), rh); x += px(74);
-    metti(G.genera, x, y3, px(120), rh);
-    y3 += rh + px(8);
-    metti(G.info3, L, y3, Wd, px(22));
-    y3 += px(26);
-    metti(lbl_orig, L, y3, wg, px(20)); metti(lbl_mod, L + wg + px(8), y3, wg, px(20));
-    metti(G.orig, L, y3 + px(22), wg, B - y3 - px(22)); metti(G.mod, L + wg + px(8), y3 + px(22), wg, B - y3 - px(22));
-
-    // 4
-    x = L;
-    metti(lbl_corpus, x, T, px(50), rh); x += px(52);
-    metti(G.cb_corpus, x, T, px(300), px(350)); x += px(312);
-    metti(G.indice_bt, x, T, px(140), rh); x += px(148);
-    metti(G.suggerisci, x, T, px(140), rh); x += px(160);
-    metti(lbl_feat4, x, T, px(50), rh); x += px(52);
-    metti(G.feat4, x, T, px(70), rh); x += px(78);
-    metti(G.mostra, x, T, px(120), rh);
-    int y4 = T + rh + px(8), we = (int)(Wd * 0.58), xr = L + we + px(8), wr = Wd - we - px(8);
-    metti(G.esempi4, L, y4, we, B - y4);
-    metti(lbl_et, xr, y4, wr, px(20));
-    metti(G.etichetta, xr, y4 + px(22), wr - px(256), rh); metti(G.nomina, R - px(248), y4 + px(22), px(120), rh);
-    metti(G.salva, R - px(120), y4 + px(22), px(120), rh);
-    int ys = y4 + px(22) + rh + px(8), hs = (B - ys - px(44)) / 2;
-    metti(lbl_sugg, xr, ys, wr, px(20)); metti(G.sugg, xr, ys + px(22), wr, hs); lv_ultima_riempie(G.sugg);
-    metti(lbl_tutte, xr, ys + px(22) + hs + px(6), wr, px(20)); metti(G.tutte, xr, ys + px(44) + hs + px(6), wr, B - (ys + px(44) + hs + px(6)));
+static void metti(HWND h, int x, int y, int w, int hh) {
+    if (w < 0) w = 0;
+    if (hh < 0) hh = 0;
+    RECT r; GetWindowRect(h, &r); MapWindowPoints(NULL, G.win, (POINT *)&r, 2);
+    if (r.left == x && r.top == y && r.right - r.left == w && r.bottom - r.top == hh) return;
+    // Senza NOCOPYBITS Windows ricopia i vecchi pixel: allo zoom restavano pezzi di scritte.
+    SetWindowPos(h, NULL, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
+
+#include "interfaccia.h"
 
 static void aggiorna_esplora(void);
 static void mostra_pagina(int p) {
+    if (p != 4) { x_ferma(); if(G.pagina==4) SetWindowTextW(G.win,L"Sonda"); }
     G.pagina = p;
     if (G.tab) InvalidateRect(G.tab, NULL, FALSE);
+    disponi();
     for (int i = 0; i < G.n_ctl; i++) {
         Ctl *c = &G.ctl[i];
-        if (c->h == G.barra) continue;
+        if (c->h == G.barra || c->h == G.ferma) continue;
         if (c->h == G.stato && G.carica_vis) continue;
         ShowWindow(c->h, c->pagina < 0 || c->pagina == p ? SW_SHOW : SW_HIDE);
     }
@@ -2173,11 +2081,13 @@ static void libera_analisi(void) {
     for (int i = 0; i < G.an->n; i++) free(G.an->pezzi[i]);
     free(G.an->pezzi); free(G.an->idx); free(G.an->val); free(G.an);
     G.an = NULL;
+    riga_token=max_riga_token=n_scatole=0;
     G.tok_sel = G.tok_sopra = -1;
     n_scatole = 0;
 }
 
 static void azzera_risultati(void) {
+    if (X.sorgente == CATALOGO) x_svuota(1);
     libera_analisi();
     free(G.righe1); G.righe1 = NULL; G.n_righe1 = 0; G.frase_intera = 0;
     esempi_libera(&G.es1); G.es1.titolo[0] = 0;
@@ -2228,7 +2138,7 @@ static void cambia_modello(int mod) {
 }
 
 // ------------------------------------------------------------------ prova automatica
-// Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S]: la finestra sta fuori dallo schermo,
+// Sonda.exe --prova N --foto file.bmp [--modello M] [--strato S] [--testo T] [--feature F] [--forza X]: la finestra sta fuori dallo schermo,
 // fa l'azione della scheda N, si fotografa e si chiude. Serve per controllarla senza disturbare.
 static void scatta_foto(void) {
     RECT rc; GetWindowRect(G.win, &rc);
@@ -2251,6 +2161,15 @@ static void scatta_foto(void) {
     wchar_t nome[MAX_PATH + 8]; swprintf(nome, MAX_PATH + 8, L"%ls.txt", G.foto);
     FILE *t = _wfopen(nome, L"wb");
     if (t) {
+        if (G.prova == 9) {
+            char *u = testo_u8(X.info); fprintf(t, "%s\n", u); free(u);
+            for (int j = 0, k = 0; j < X.nr && k < 20; j++) {
+                if (!x_token_valido(j)) continue;
+                k++;
+                Candidato c = X.c[X.righe[j]]; u = U8(X.voc.v[c.id].titolo);
+                fprintf(t, "%d\t%s\t%.9g\n", c.id, u, c.peso / X.dist.somma); free(u);
+            }
+        }
         HWND campi[] = {G.stato, G.info3, G.orig, G.mod, G.cb_corpus, lbl_sugg};
         for (int i = 0; i < (G.prova == 4 ? 6 : 4); i++) { char *u = testo_u8(campi[i]); fprintf(t, "%s\n---\n", u); free(u); }
         if (G.prova == 4) {
@@ -2269,6 +2188,13 @@ static void prova_feature(void) {
         ListView_SetItemState(G.sugg, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 }
 static void prova_avvia(void) {
+    if (G.prova == 9) {
+        mostra_pagina(4);
+        if (G.prova_testo) SetWindowTextW(X.prompt, G.prova_testo);
+        if (G.prova_cerca) SetWindowTextW(X.cerca, G.prova_cerca);
+        if (!x_avvia()) prova_fine();
+        return;
+    }
     int p = G.prova - 1;
     if (p == 4) { avvia_download_modello(); return; }
     if (p == 5) { scarica_se_manca(); if (!G.scaricando) prova_fine(); return; }   // come scegliere lo strato dal menu
@@ -2293,10 +2219,15 @@ static void cambia_lingua(void) {
         stato(TR(L"Aspetta che finisca il lavoro in corso, poi cambia lingua.", L"Wait for the current job to finish, then switch language."));
         return;
     }
+    if(MessageBoxW(G.win,TR(L"Riavviare Sonda in inglese? Il testo e i rami della sessione saranno persi.",
+        L"Restart Sonda in Italian? Session text and branches will be lost."),
+        TR(L"Lingua",L"Language"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
     ini_scrivi(L"lingua", pt_inglese ? L"it" : L"en");
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
-    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+    wchar_t cmd[MAX_PATH+96];
+    swprintf(cmd,MAX_PATH+96,L"\"%ls\" %ls",exe,G.pagina!=4?L"":x_remoto()?L"--mistral":x_locale()?L"--sul-pc":L"--token-explorer");
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         DestroyWindow(G.win);
     }
@@ -2306,24 +2237,67 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: G.win = h; return 0;
     case WM_SIZE: disponi(); return 0;
-    case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize.x = px(1300); ((MINMAXINFO *)lp)->ptMinTrackSize.y = px(640); return 0;
-    case WM_DPICHANGED: {
-        G.S = HIWORD(wp) / 96.0;
-        crea_font();
-        RECT *r = (RECT *)lp;
-        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps);
+        RECT rc; GetClientRect(h,&rc);
+        if (V.pronto) ui_sfondo(dc,rc);
+        else pieno(dc,rc,TELA);
+        EndPaint(h,&ps); return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *mi=(MINMAXINFO *)lp;
+        mi->ptMinTrackSize.x=1100; mi->ptMinTrackSize.y=625;
         return 0;
     }
-    case WM_CTLCOLORSTATIC: {
-        HDC dc = (HDC)wp; HWND c = (HWND)lp;
-        SetBkMode(dc, TRANSPARENT);
-        if (c == G.stato) SetTextColor(dc, RGB(60, 60, 70));
-        if (c == G.info3) SetTextColor(dc, RGB(215, 105, 0));   // arancio della scheda Steering
-        if (c == G.orig || c == G.mod) { SetBkMode(dc, OPAQUE); SetBkColor(dc, GetSysColor(COLOR_WINDOW)); }
-        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+    case WM_DPICHANGED: {
+        V.dpi=HIWORD(wp)/96.;
+        RECT *r=(RECT*)lp;
+        SetWindowPos(h,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+        disponi(); return 0;
     }
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: {
+        HWND c=(HWND)lp; HDC dc=(HDC)wp;
+        wchar_t cls[64]; GetClassNameW(c,cls,64);
+        int edit=!lstrcmpiW(cls,L"Edit");
+        COLORREF fond=edit?CAMPO:c==G.stato?TELA:CARTA;
+        COLORREF fg=INCHIOSTRO;
+        if(c==G.stato||c==G.info3||c==X.guida||c==lbl_strato||c==lbl_modello) fg=SECONDARIO;
+        if(c==lbl_a||c==lbl_orig||c==X.valore[MIN_A]) fg=INDACO;
+        if(c==X.live||c==lbl_b||c==lbl_mod||c==X.valore[MIN_B]) fg=MENTA;
+        SetTextColor(dc,fg); SetBkColor(dc,fond);
+        return (LRESULT)(edit?V.campo:c==G.stato?V.fondo:GetStockObject(WHITE_BRUSH));
+    }
+    case WM_HSCROLL:
+        if (G.pagina == 4 && lp) {
+            for(int i=0;i<N_SLIDER;i++) if((HWND)lp==X.slider[i]) {
+                x_da_cursore(i); x_calcola(); break;
+            }
+        }
+        return 0;
     case WM_NOTIFY: {
         NMHDR *n = (NMHDR *)lp;
+        if (n->idFrom == XT_LISTA) return x_lista(n);
+        if (n->code==NM_CUSTOMDRAW && (n->hwndFrom==G.lista1 || n->hwndFrom==G.lista2 ||
+            n->hwndFrom==G.sugg || n->hwndFrom==G.tutte)) {
+            NMLVCUSTOMDRAW *cd=(NMLVCUSTOMDRAW*)lp;
+            if(cd->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if(cd->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
+            if(cd->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)) {
+                cd->clrTextBk=(cd->nmcd.dwItemSpec%2)?CAMPO:CARTA;
+                cd->clrText=cd->iSubItem?INCHIOSTRO:INDACO;
+                if(n->hwndFrom==G.lista2 && (cd->iSubItem==3 || cd->iSubItem==4)) {
+                    cd->clrText=cd->iSubItem==3?INDACO:MENTA;
+                    cd->clrTextBk=cd->iSubItem==3?LILLA:ACQUA;
+                }
+            }
+            return CDRF_DODEFAULT;
+        }
+        if (n->idFrom == XT_ALBERO && (n->code == NM_DBLCLK || n->code == NM_RETURN)) {
+            TVITEMW item = {.mask = TVIF_PARAM, .hItem = TreeView_GetSelection(X.albero)};
+            if (item.hItem && TreeView_GetItem(X.albero, &item)) x_vai_nodo((int)item.lParam);
+            return TRUE;
+        }
         if (n->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *l = (NMLISTVIEW *)lp;
             if (!(l->uNewState & LVIS_SELECTED) || (l->uOldState & LVIS_SELECTED)) return 0;
@@ -2345,6 +2319,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: {
         int id = LOWORD(wp), cod = HIWORD(wp);
+        if(id>=XT_NUMERO && id<XT_NUMERO+N_SLIDER) { x_numero(id-XT_NUMERO,cod); return 0; }
+        if(id==ID_IMPOSTAZIONI && cod==BN_CLICKED) { ui_impostazioni(); return 0; }
+        if (id >= XT_PROMPT && id < XT_ULTIMO) { x_comando(id, cod); return 0; }
         if (id == ID_QUANTE && cod == EN_KILLFOCUS && !GetDlgItemInt(h, ID_QUANTE, NULL, FALSE)) {
             SetWindowTextW(G.quante, L"50");
             return 0;
@@ -2434,6 +2411,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 1) {
             lavoro_attivo = NULL;
             InterlockedExchange(&G.occupato, 0);
+            if (X.job) { x_finito(); if (G.occupato) return 0; }
             if (G.modello_in_coda >= 0) {
                 int prossimo = G.modello_in_coda;
                 G.modello_in_coda = -1;
@@ -2473,6 +2451,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!G.prova && G.pagina == 3 && lp >= 0) aggiorna_esplora();
         return 0;
     case WM_TIMER:
+        if (wp == TIMER_X) { x_timer(); return 0; }
         if (wp == 1 && G.scaricando_nomi) return 0;   // prova: la foto aspetta i nomi di Neuronpedia
         if (wp == 1) { KillTimer(h, 1); scatta_foto(); DestroyWindow(h); }
         return 0;
@@ -2568,6 +2547,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (strato_in_coda >= 0 && !G.ferma_download && strato_in_coda == G.strato) scarica_se_manca();
         return 0;
     case WM_CLOSE:
+        if (!X.busy) { ds_chiudi(&X.ds); motore_chiudi(X.extra); X.extra = NULL; }
         G.ferma_download = 1; G.ferma_lavoro = 1;
         DestroyWindow(h);
         return 0;
@@ -2581,15 +2561,23 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     G.ist = ist; G.modello_caricato = -1; G.nomi_mod = -1; G.sae_strato = -1; G.tok_sel = -1; G.tok_sopra = -1; G.ix_strato = -1;
     InitializeCriticalSection(&G.cs_m);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&ic);
     int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i + 1 < argc; i++)
         if (!wcscmp(argv[i], L"--lingua")) { G.lingua_forzata = 1; pt_inglese = !wcscmp(argv[i + 1], L"en"); }
     configura();
-    int carica_subito = 0;
+    int carica_subito = 0, apri_token = 0, apri_mistral = 0, apri_locale = 0, prova_w = 0, prova_h = 0;
+    for (int i = 1; i < argc; i++)
+        if (!wcscmp(argv[i], L"--token-explorer")) apri_token = 1;
+        else if (!wcscmp(argv[i], L"--mistral")) apri_mistral = apri_token = 1;
+        else if (!wcscmp(argv[i], L"--sul-pc")) apri_locale = apri_token = 1;
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
+        else if (!wcscmp(argv[i], L"--dimensioni")) {
+            int w=0, h=0;
+            if(swscanf(argv[++i],L"%dx%d",&w,&h)==2 && w>=1100 && w<=5120 && h>=625 && h<=2880) {prova_w=w;prova_h=h;}
+        }
         else if (!wcscmp(argv[i], L"--foto")) wcsncpy(G.foto, argv[++i], MAX_PATH - 1);
         else if (!wcscmp(argv[i], L"--modello")) { carica_subito = 1; G.modello = _wtoi(argv[++i]); if (G.modello < 0 || G.modello >= N_CAT) G.modello = 0; }
         else if (!wcscmp(argv[i], L"--strato")) G.strato = _wtoi(argv[++i]);
@@ -2605,15 +2593,16 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
         else if (!wcscmp(argv[i], L"--cerca")) { G.prova_cerca = argv[++i]; }
         else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--forza")) { G.prova_forza = argv[++i]; }
         else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
     }
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
 
-    if (G.prova) carica_subito = 1;
+    if (G.prova && !apri_mistral && !apri_locale) carica_subito = 1;
     if (carica_subito) G.modello_scelto = 1;
     WNDCLASSEXW wc = {sizeof wc};
     wc.lpfnWndProc = proc; wc.hInstance = ist; wc.lpszClassName = L"Sonda";
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = NULL;
     wc.hIcon = LoadIconW(ist, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon;
     RegisterClassExW(&wc);
     WNDCLASSEXW w2 = {sizeof w2};
@@ -2629,14 +2618,22 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     HDC dc = GetDC(NULL); G.S = GetDeviceCaps(dc, LOGPIXELSX) / 96.0; ReleaseDC(NULL, dc);
     HWND h = CreateWindowExW(G.prova ? WS_EX_TOOLWINDOW : 0, L"Sonda", TR(L"Sonda · dentro i modelli Qwen", L"Sonda · inside Qwen models"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                              G.prova ? -6000 : CW_USEDEFAULT, G.prova ? 0 : CW_USEDEFAULT, px(1320), px(820), NULL, NULL, ist, NULL);
-    G.S = GetDpiForWindow(h) / 96.0;
+    V.dpi=G.S=GetDpiForWindow(h)/96.;
     crea_controlli();
-    crea_font();
+    ui_crea(); V.pronto=1;
+    disponi();
     aggiorna_dispositivi();
     riempi_modelli(); riempi_strati(); riempi_corpus();
-    mostra_pagina(0);
+    if (apri_mistral) {
+        x_sorgente(DWARFSTAR);
+        SetWindowTextW(X.prompt,TR(L"Dimmi ciò che sai su Salvatore Sanfilippo",L"Tell me what you know about Salvatore Sanfilippo"));
+        SetWindowTextW(X.risposta,L"Salvatore Sanfilippo (1");
+    }
+    if (apri_locale && !apri_mistral) x_sorgente(SUL_PC);
+    mostra_pagina(apri_token ? 4 : 0);
     disponi();
-    SetWindowPos(h, NULL, 0, 0, px(1320), px(820), SWP_NOMOVE | SWP_NOZORDER);
+    if (G.prova && prova_w && prova_h)
+        SetWindowPos(h,NULL,0,0,prova_w,prova_h,SWP_NOMOVE|SWP_NOZORDER);
     if (G.prova_cerca) SetWindowTextW(G.cerca1, G.prova_cerca);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
     else if (G.prova) SetWindowTextW(G.testo, TR(L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.", L"Today at the market bluefin tuna cost 38 euros a kilo, crazy."));
@@ -2645,10 +2642,21 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         EnableWindow(G.forza, FALSE); EnableWindow(lbl_forza, FALSE);
     }
     if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
-    ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : mostra);
+    if (G.prova_forza) SetWindowTextW(G.forza, G.prova_forza);
+    ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : (mostra==SW_SHOWMINIMIZED || mostra==SW_HIDE) ? mostra : SW_SHOWMAXIMIZED);
     UpdateWindow(h);
     char p[MAX_PATH];
-    if (!G.modello_scelto) {
+    if (apri_mistral) {
+        if(G.prova) prova_fine();
+        SetWindowTextW(G.win,L"Sonda  /  Predict  ·  DwarfStar");
+        stato(TR(L"Verifica l’alias SSH e premi Collega quando il Pod è pronto.",L"Check your SSH alias and click Connect when the Pod is ready."));
+        SetFocus(X.risposta); SendMessageW(X.risposta,EM_SETSEL,-1,-1);
+    }
+    else if (apri_locale && !carica_subito) {
+        if (G.prova == 9) prova_avvia();
+        else if (*X.scelto) SetFocus(X.vai);
+    }
+    else if (!G.modello_scelto) {
         stato(TR(L"Scegli un modello dal menu in alto per iniziare.", L"Choose a model from the menu at the top to start."));
         SetFocus(G.cb_modello);
     }
@@ -2664,6 +2672,14 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0)) {
+        if ((m.message==WM_KEYDOWN || m.message==WM_MOUSEWHEEL) && (GetKeyState(VK_CONTROL)&0x8000)) {
+            if(m.message==WM_MOUSEWHEEL) { ui_zoom(GET_WHEEL_DELTA_WPARAM(m.wParam)>0?10:-10); continue; }
+            if(m.wParam==VK_OEM_PLUS || m.wParam==VK_ADD) {ui_zoom(10);continue;}
+            if(m.wParam==VK_OEM_MINUS || m.wParam==VK_SUBTRACT) {ui_zoom(-10);continue;}
+            if(m.wParam=='0' || m.wParam==VK_NUMPAD0) {ui_zoom(0);continue;}
+        }
+        if(m.message==WM_KEYDOWN && (m.wParam==VK_RETURN || m.wParam==VK_ESCAPE)
+            && x_tasto_numero(m.hwnd,m.wParam)) continue;
         if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     }
     return 0;
