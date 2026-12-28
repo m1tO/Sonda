@@ -1,16 +1,16 @@
 // Tema chiaro di Sonda. Tutte le misure passano per px(), compresi font e tabelle.
 #define CARTA RGB(255,255,255)
-#define TELA RGB(243,245,251)
-#define INCHIOSTRO RGB(26,33,57)
-#define SECONDARIO RGB(76,88,114)
-#define BORDO RGB(218,224,237)
-#define CAMPO RGB(248,249,253)
-#define INDACO RGB(80,63,193)
-#define MENTA RGB(0,116,95)
-#define LILLA RGB(239,236,255)
-#define ACQUA RGB(222,247,239)
-#define RIGA RGB(236,239,247)
-#define SCELTA RGB(224,218,253)
+#define TELA RGB(245,247,250)
+#define INCHIOSTRO RGB(26,35,53)
+#define SECONDARIO RGB(81,96,118)
+#define BORDO RGB(221,227,236)
+#define CAMPO RGB(249,250,252)
+#define INDACO RGB(73,67,191)
+#define MENTA RGB(0,116,94)
+#define LILLA RGB(239,239,255)
+#define ACQUA RGB(228,247,241)
+#define RIGA RGB(241,244,249)
+#define SCELTA RGB(228,228,254)
 enum { ID_MENO=910, ID_AUTO, ID_PIU, ID_IT, ID_EN };
 static struct {
     HWND sopra, grafico;
@@ -21,6 +21,9 @@ static struct {
     int zoom, pronto, impagina, larg, alt;
     RECT pannelli[12], bordi[32];
     int np, nb;
+    int area_stato;
+    wchar_t modello[300], calcolo[160];
+    int attivo;
     struct { RECT r; const wchar_t *s; COLORREF c; HFONT font; } testi[32];
     int nt;
 } V;
@@ -51,26 +54,28 @@ static int riga_scelta(NMLVCUSTOMDRAW *cd) {
 static const int ORDINE_SCHEDE[]={0,1,3,2,4};
 static void navigazione(HDC dc, RECT rc) {
     pieno(dc,rc,CARTA);
-    int m=px(20), y=rc.bottom/2;
+    int m=px(21), y=rc.bottom/2;
     // Segnale di Sonda
-    int altezze[]={10,22,32,18,9};
+    int altezze[]={9,19,28,17,8};
     for (int i=0;i<5;i++) {
         int a=px(altezze[i]); COLORREF c=i<3?INDACO:MENTA;
         tondo(dc,area(m+px(i*7),y-a/2,px(5),a),c,c,3);
     }
-    scritta(dc,area(m+px(43),0,px(95),rc.bottom),L"Sonda",V.marchio,INCHIOSTRO,0);
-    int x=m+px(148);
+    scritta(dc,area(m+px(41),0,px(95),rc.bottom),L"Sonda",V.marchio,INCHIOSTRO,0);
+    int x=m+px(144);
     pieno(dc,area(x-px(12),y-px(13),1,px(26)),BORDO);
     for (int k=0;k<N_SCHEDE;k++) {
         int i=ORDINE_SCHEDE[k];
         SIZE sz; SelectObject(dc,G.font_b);
         GetTextExtentPoint32W(dc,NOMI_SCHEDE[i],(int)wcslen(NOMI_SCHEDE[i]),&sz);
-        int w=sz.cx+px(30);
+        int w=sz.cx+px(32);
         RECT r=area(x,0,w,rc.bottom); rett_schede[i]=r;
         int attiva=G.pagina==i;
-        if (scheda_sopra==i && !attiva) tondo(dc,area(x,y-px(18),w,px(36)),TELA,TELA,7);
+        if (attiva || scheda_sopra==i) {
+            COLORREF c=attiva?LILLA:TELA;
+            tondo(dc,area(x,y-px(18),w,px(36)),c,c,8);
+        }
         scritta(dc,r,NOMI_SCHEDE[i],G.font_b,attiva?INDACO:SECONDARIO,DT_CENTER);
-        if (attiva) pieno(dc,area(x+px(9),r.bottom-px(4),w-px(18),px(4)),INDACO);
         x+=w+px(4);
     }
     pieno(dc,area(0,rc.bottom-1,rc.right,1),BORDO);

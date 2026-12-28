@@ -24,14 +24,12 @@ static int ordina_logit(Candidato *c, const float *logit, int n) {
     return validi;
 }
 
-// Pesi relativi al massimo. Top-P usa la massa dopo Top-K, prima di Min-P.
+// Pesi relativi al massimo. Ogni profilo applica solo la propria soglia Min-P.
 // L'entropia riguarda l'intero vocabolario alla temperatura selezionata.
-static Distribuzione distribuisci(Candidato *c, int n, double t, double min_a,
-                                  double min_b, int k, double top_p) {
+static Distribuzione distribuisci(Candidato *c, int n, double t, double min_a, double min_b) {
     Distribuzione d = {0};
     if (n <= 0 || !isfinite(c[0].logit)) return d;
-    if (k <= 0 || k > n) k = n;
-    double massa = 0, momento = 0;
+    double momento = 0;
     for (int i = 0; i < n; i++) {
         double x = t > 0 ? ((double)c[i].logit - c[0].logit) / t : 0;
         double w = t > 0 ? exp(x) : (i == 0);
@@ -39,17 +37,15 @@ static Distribuzione distribuisci(Candidato *c, int n, double t, double min_a,
         if (!w) continue;
         d.somma += w;
         momento += w * x;
-        if (i < k) massa += w;
     }
     d.bit = (log(d.somma) - momento / d.somma) / log(2.0);
     for (int j = 0; j < 2; j++) {
         Filtro *f = &d.ramo[j];
         double soglia = j ? min_b : min_a;
-        for (int i = 0; i < k; i++) {
+        for (int i = 0; i < n; i++) {
             if (c[i].peso <= 0 || c[i].peso < soglia) break;
             f->somma += c[i].peso;
             f->n++;
-            if (top_p > 0 && top_p < 1 && f->somma >= top_p * massa) break;
         }
     }
     return d;

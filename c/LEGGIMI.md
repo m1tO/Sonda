@@ -67,11 +67,12 @@ ciascun peso con il massimo. A temperatura zero vince un solo token. L'entropia
 in bit è calcolata prima dei filtri. Il punto mediano indica uno spazio, ↵ un
 a capo, `\xNN` un byte. Cerca una sottostringa esatta o usa `#45501` per un ID.
 
-**A** e **B** mostrano le probabilità normalizzate dopo i filtri. Top-K (0 per
-tutti) e Top-P sono comuni. Ogni profilo ha il proprio Min-P. La soglia
-di Top-P usa la massa dei primi K prima di Min-P. Cambiare i parametri riutilizza i logit già ricevuti.
+**A** e **B** mostrano le probabilità normalizzate dopo il filtro Min-P.
+I due profili condividono la temperatura e hanno ciascuno la propria soglia Min-P.
+Quando cambi i parametri, Sonda riutilizza i logit già ricevuti.
+Scegli il profilo accanto a **Un token** e **Avvia** per generare con la soglia desiderata.
 
-In **Campionamento** puoi scrivere direttamente nelle cinque caselle. Temperatura accetta da 0 a 3, Min-P A e B da 0 a 1, Top-P da 0,01 a 1 e Top-K numeri interi da 0 a 1024 (0 ammette tutti). Puoi usare il punto o la virgola e fino a cinque decimali. I valori validi aggiornano subito i risultati. Il cursore indica la posizione più vicina e il calcolo usa il valore esatto digitato. **Invio** conferma, **Esc** annulla e **Tab** passa al campo successivo. Uscendo da un campo non valido ritrovi il valore precedente. **Ripristina** riporta i cinque parametri ai valori iniziali.
+In **Campionamento** puoi scrivere direttamente nelle tre caselle. La temperatura accetta valori da 0 a 3, Min-P A e B da 0 a 1. Puoi usare il punto o la virgola e fino a cinque decimali. I valori validi aggiornano subito i risultati. Il cursore indica la posizione più vicina e il calcolo usa il valore esatto digitato. **Invio** conferma, **Esc** annulla e **Tab** passa al campo successivo. Uscendo da un campo non valido ritrovi il valore precedente. **Ripristina** riporta i tre parametri ai valori iniziali.
 
 I pulsanti **↓ Cutoff A** e **↓ Cutoff B** portano al separatore dopo l’ultimo token ammesso dal profilo, considerando tutti i filtri. Se le soglie portano allo stesso rango, la riga mostra entrambe le etichette. I separatori non contano come token. Se il filtro di ricerca nasconde l’ultimo ammesso o il profilo comprende tutto il vocabolario, il pulsante corrispondente è disattivato.
 

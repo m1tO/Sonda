@@ -25,6 +25,8 @@ int main(void) {
     assert(wcsstr(cmd,L"test -r /models/esempio-1.gguf"));
     assert(ssh_salva(&s,file) && ssh_carica(&t,file));
     assert(t.n==2 && t.attivo==1 && !wcscmp(t.v[1].nome,p->nome) && !wcscmp(t.v[1].chiave,p->chiave));
+    assert(ssh_comando(p,SSH_CONFIG,exe,cmd));
+    assert(wcsstr(cmd,L"ssh.exe -G ") && wcsstr(cmd,L"-p 2222 -l utente") && !wcsstr(cmd,L"exec ./sonda-ds4"));
     wcscpy(p->host,L"2001:db8::1");
     assert(ssh_valido(p));
     wcscpy(p->porta,L"65536");assert(!ssh_valido(p));

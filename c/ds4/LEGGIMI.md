@@ -59,7 +59,8 @@ dichiarata dal processo all’avvio.
 DwarfStar ha lo steering per DeepSeek, GLM e Qwen ma non per Mistral 5. `steering.patch` lo aggiunge a Mistral 5 su una GPU:
 dopo ogni blocco applica la stessa funzione GPU di DwarfStar a ciascun flusso del residuale, come fa DeepSeek V4.1, e
 permette di leggere il residuale dell'ultimo token. `prepara.sh` applica la patch una volta sola e conserva gli originali in
-`ds4.c.orig` e `ds4.h.orig`. Con forza zero il calcolo resta quello di DwarfStar.
+`ds4.c.orig` e `ds4.h.orig`. Con forza zero il calcolo resta quello di DwarfStar. La patch contiene parti di DwarfStar, distribuito
+con licenza MIT: vedi [LICENSE-ds4.txt](LICENSE-ds4.txt).
 
 La patch è stata compilata senza GPU e il protocollo provato con un modello simulato. **Non è ancora stata verificata su un
 Pod vero.** Chi ha preparato il Pod prima dello steering deve rilanciare `Prepara-DS4.ps1`. Una Sonda precedente continua a

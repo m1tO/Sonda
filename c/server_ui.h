@@ -1,10 +1,11 @@
 // Dialogo modale: solo "Salva e usa" sostituisce i profili sul disco.
 #pragma once
 #include "server_ids.h"
-typedef struct { ProfiliSSH copia; int i; HANDLE prova; } ModificaSSH;
+#include "server_riepilogo.h"
+typedef struct { ProfiliSSH copia; int i; HANDLE prova; LetturaSSH lettura; } ModificaSSH;
 static const wchar_t *ssh_nota(void) {
-    return TR(L"Prova connessione apre OpenSSH e verifica programma e modello senza caricarli. Al primo accesso confronta l’impronta con quella del server prima di accettarla.",
-              L"Test connection opens OpenSSH and checks the program and model without loading them. On first use, compare the fingerprint with the server’s before accepting.");
+    return TR(L"Lascia vuoti i campi facoltativi per usare i valori di OpenSSH. Prova connessione verifica i file sul server. Controlla l’impronta al primo accesso.",
+              L"Leave optional fields blank to use OpenSSH settings. Test connection checks the files on the server. Verify the fingerprint on first use.");
 }
 static void ssh_mostra(HWND h, ModificaSSH *m) {
     HWND lista=GetDlgItem(h,SSH_ELENCO);
@@ -21,6 +22,7 @@ static void ssh_mostra(HWND h, ModificaSSH *m) {
     EnableWindow(GetDlgItem(h,SSH_ELIMINA),!nuovo);
     EnableWindow(GetDlgItem(h,SSH_NUOVO),!nuovo && m->copia.n<SSH_MAX);
     SetDlgItemTextW(h,SSH_NOTA,ssh_nota());
+    ssh_attesa(h,&m->lettura,15);
 }
 static ServerSSH ssh_leggi_dialogo(HWND h) {
     ServerSSH p={0};
@@ -58,6 +60,7 @@ static void ssh_test_fine(HWND h,ModificaSSH *m,DWORD codice) {
     EnableWindow(GetDlgItem(h,SSH_NUOVO),m->i<m->copia.n && m->copia.n<SSH_MAX);
     EnableWindow(GetDlgItem(h,SSH_ELIMINA),m->i<m->copia.n);
     EnableWindow(GetDlgItem(h,IDOK),TRUE);
+    EnableWindow(GetDlgItem(h,SSH_RILEGGI),TRUE);
     SetDlgItemTextW(h,SSH_NOTA,
         codice==0 ? TR(L"Connessione riuscita. Programma e modello presenti.",L"Connected. Program and model found.") :
         codice==41 ? TR(L"SSH riuscito. Cartella remota non accessibile.",L"Connected. Remote directory is not accessible.") :
@@ -71,18 +74,23 @@ static INT_PTR CALLBACK ssh_dialogo(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
         m=(ModificaSSH *)lp; SetWindowLongPtrW(h,DWLP_USER,lp);
         SetWindowTextW(h,TR(L"Sonda  /  Server remoti",L"Sonda  /  Remote servers"));
         if(pt_inglese){
-            const wchar_t *etichette[]={L"Profile",L"Profile name",L"SSH host or alias",L"Port",L"User",L"Private key (optional path)",L"Server directory",L"GGUF model on server"};
-            for(int j=0;j<8;j++)SetDlgItemTextW(h,SSH_TLS+j,etichette[j]);
+            const wchar_t *etichette[]={L"Profile",L"Profile name",L"SSH host or alias",L"Port",L"User",L"Private key (optional path)",L"Server directory",L"GGUF model on server",L"Address",L"Port",L"User",L"Identity file paths"};
+            for(int j=0;j<12;j++)SetDlgItemTextW(h,SSH_TLS+j,etichette[j]);
+            SetDlgItemTextW(h,SSH_RILEGGI,L"Refresh");
             SetDlgItemTextW(h,SSH_NUOVO,L"New");SetDlgItemTextW(h,SSH_ELIMINA,L"Delete");
             SetDlgItemTextW(h,SSH_SFOGLIA,L"Browse...");SetDlgItemTextW(h,SSH_PROVA,L"Test connection");
             SetDlgItemTextW(h,IDOK,L"Save and use");SetDlgItemTextW(h,IDCANCEL,L"Cancel");
         }
-        SetDlgItemTextW(h,SSH_TLS+8,TR(L"Porta, utente e chiave vuoti usano i valori di OpenSSH. Sonda salva solo le impostazioni sul PC. Usa ssh-agent per chiavi con passphrase.",
-            L"Blank port, user and key fields use OpenSSH defaults. Sonda saves settings only on this PC. Use ssh-agent for keys with a passphrase."));
         ssh_mostra(h,m);return TRUE;
     }
     if(!m)return FALSE;
-    if(msg==WM_TIMER && m->prova){
+    if(msg==WM_DESTROY){ssh_ferma_lettura(h,&m->lettura);return FALSE;}
+    if(msg==WM_TIMER && wp==SSH_TIMER_LEGGI){
+        ServerSSH p=ssh_leggi_dialogo(h);
+        ssh_avvia_lettura(h,&m->lettura,&p);return TRUE;
+    }
+    if(msg==WM_TIMER && wp==SSH_TIMER_ATTESA){ssh_attendi_lettura(h,&m->lettura);return TRUE;}
+    if(msg==WM_TIMER && wp==1 && m->prova){
         DWORD codice;
         if(GetExitCodeProcess(m->prova,&codice) && codice!=STILL_ACTIVE)ssh_test_fine(h,m,codice);
         return TRUE;
@@ -93,6 +101,7 @@ static INT_PTR CALLBACK ssh_dialogo(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
     }
     if(msg!=WM_COMMAND || m->prova)return FALSE;
     int id=LOWORD(wp);
+    if(id==SSH_RILEGGI){ssh_attesa(h,&m->lettura,15);return TRUE;}
     if(id==SSH_ELENCO && HIWORD(wp)==CBN_SELCHANGE){
         int j=ComboBox_GetCurSel(GetDlgItem(h,id));
         if(j>=0 && j<m->copia.n){m->i=j;ssh_mostra(h,m);}
@@ -123,6 +132,7 @@ static INT_PTR CALLBACK ssh_dialogo(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
             CloseHandle(pi.hThread);m->prova=pi.hProcess;
             for(int i=SSH_ELENCO;i<=SSH_PROVA;i++)EnableWindow(GetDlgItem(h,i),FALSE);
             EnableWindow(GetDlgItem(h,IDOK),FALSE);
+            EnableWindow(GetDlgItem(h,SSH_RILEGGI),FALSE);
             SetDlgItemTextW(h,SSH_NOTA,TR(L"Verifica in corso nella finestra OpenSSH…",L"Checking in the OpenSSH window…"));
             SetTimer(h,1,200,NULL);
         } else {
@@ -135,7 +145,10 @@ static INT_PTR CALLBACK ssh_dialogo(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
             }
             EndDialog(h,IDOK);
         }
-    } else if(HIWORD(wp)==EN_CHANGE)SetDlgItemTextW(h,SSH_NOTA,ssh_nota());
+    } else if(HIWORD(wp)==EN_CHANGE && id>=SSH_NOME && id<=SSH_MODELLO){
+        SetDlgItemTextW(h,SSH_NOTA,ssh_nota());
+        if(id>=SSH_HOST && id<=SSH_CHIAVE)ssh_attesa(h,&m->lettura,350);
+    }
     else return FALSE;
     return TRUE;
 }

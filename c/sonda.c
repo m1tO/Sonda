@@ -1190,7 +1190,6 @@ static void disponi_token(HDC dc, int larghezza, int top) {
 // ------------------------------------------------------------------ barra del caricamento
 // Prende il posto della riga di stato mentre il modello si carica: sfumatura rosa -> viola,
 // un riflesso che scorre, e dentro GB letti, percentuale e tempo che manca.
-#define VIOLA RGB(124, 77, 255)
 static void barra_carica_inizia(int mod) {
     InterlockedExchange(&G.carica_av, 0); InterlockedExchange64(&G.carica_byte, 0);
     G.carica_vis = 1; G.carica_ok = 0; G.carica_t0 = adesso(); G.carica_vista = 0; G.carica_fine = 0;
@@ -1238,8 +1237,8 @@ static LRESULT CALLBACK proc_carica(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         double giro = contesti ? 0.8 : 1.6;                        // il riflesso corre piu' veloce mentre prepara i contesti
         double sx = fmod(t / giro, 1.0) * (fw + hh * 6) - hh * 3;
         for (int x = 0; x < fw; x++) {
-            COLORREF c = mescola(ROSA, VIOLA, w > 1 ? (double)x / (w - 1) : 0);
-            double d = (x - sx) / (hh * 1.6), luce = G.carica_ok ? 0 : 0.38 * exp(-d * d);
+            COLORREF c = mescola(RGB(75, 67, 196), RGB(0, 122, 109), w > 1 ? (double)x / (w - 1) : 0);
+            double d = (x - sx) / (hh * 1.6), luce = G.carica_ok ? 0 : 0.18 * exp(-d * d);
             RECT su = {x, 0, x + 1, hh / 2}, giu = {x, hh / 2, x + 1, hh};
             HBRUSH b1 = CreateSolidBrush(mescola(c, RGB(255, 255, 255), 0.16 + luce));
             HBRUSH b2 = CreateSolidBrush(mescola(c, RGB(255, 255, 255), luce));
@@ -1683,7 +1682,7 @@ static RECT rett_schede[N_SCHEDE];
 static int scheda_sopra = -1;
 static void mostra_pagina(int p);
 
-// Il riquadro ha uno spazio riservato sulla destra della striscia delle schede.
+// La barra di stato riporta i dispositivi usati dalla sessione attiva.
 static wchar_t testo_modello[80], testo_sae[48];
 static void aggiorna_dispositivi(void) {
     const wchar_t *nomi[] = {TR(L"In attesa", L"Idle"), TR(L"Caricamento…", L"Loading…"), L"CPU", L"GPU (CUDA)", L"CPU + GPU"};
@@ -1697,14 +1696,7 @@ static void aggiorna_dispositivi(void) {
     InvalidateRect(G.win,NULL,FALSE);
     InvalidateRect(G.tab, NULL, FALSE);
 
-    wchar_t titolo[512]; wcscpy(titolo, TR(L"Sonda · dentro i modelli Qwen", L"Sonda · inside Qwen models"));
-    if (G.disp_modello >= SU_CPU) {
-        wchar_t *tipo = W(motore_calcolo(G.m));
-        swprintf(titolo, 512, L"Sonda · %ls%ls", tipo,
-                 G.disp_sae == SU_GPU ? TR(L" · SAE su CUDA", L" · SAE on CUDA") : G.disp_sae == SU_CPU ? TR(L" · SAE su CPU", L" · SAE on CPU") : L"");
-        free(tipo);
-    }
-    SetWindowTextW(G.win, titolo);
+
 }
 
 // Legge il motore solo a caricamento terminato, mai durante WM_PAINT.
@@ -1720,36 +1712,6 @@ static void sincronizza_dispositivi(void) {
 }
 
 #include "tema.h"
-
-static void disegna_dispositivo(HDC dc, RECT r, const wchar_t *nome, const wchar_t *valore, Dispositivo tipo) {
-    static const COLORREF colori[] = {
-        RGB(80, 93, 110), RGB(149, 83, 6), RGB(19, 83, 166), RGB(0, 112, 71), RGB(106, 57, 175)
-    };
-    COLORREF c = colori[tipo];
-    int salvataggio = SaveDC(dc);
-    SetBkMode(dc,TRANSPARENT);
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCBrushColor(dc, mescola(c, RGB(255,255,255), 0.91));
-    SetDCPenColor(dc, mescola(c, RGB(255,255,255), 0.57));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, px(10), px(10));
-    r.left += px(12);
-    int y = (r.top + r.bottom) / 2;
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc, c);
-    Ellipse(dc, r.left, y-px(4), r.left+px(9), y+px(5));
-    r.left += px(17);
-    SelectObject(dc, G.font);
-    SetTextColor(dc, RGB(44,55,70));
-    DrawTextW(dc, nome, -1, &r, DT_VCENTER | DT_SINGLELINE);
-    SIZE sz; GetTextExtentPoint32W(dc, nome, (int)wcslen(nome), &sz);
-    r.left += sz.cx + px(10);
-    r.right -= px(8);
-    SelectObject(dc, G.font_titolo);
-    SetTextColor(dc, c);
-    DrawTextW(dc, valore, -1, &r, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RestoreDC(dc, salvataggio);
-}
 
 static LRESULT CALLBACK proc_schede(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -1807,6 +1769,10 @@ static void riempi_strati(void) {
     SendMessageW(G.cb_strato, CB_SETCURSEL, G.strato, 0);
 }
 static void x_elenca(void);
+static int modello_selezionato(void) {
+    if (G.modello_in_coda >= 0) return G.modello_in_coda;
+    return G.modello_scelto ? G.modello : -1;
+}
 static void riempi_modelli(void) {
     SendMessageW(G.cb_modello, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < N_CAT; i++) {
@@ -1817,8 +1783,7 @@ static void riempi_modelli(void) {
         else swprintf(b, 160, TR(L"%hs · manca il file", L"%hs · file missing"), CAT[i].nome);
         SendMessageW(G.cb_modello, CB_ADDSTRING, 0, (LPARAM)b);
     }
-    int selezione = G.modello_in_coda >= 0 ? G.modello_in_coda : G.modello_scelto ? G.modello : -1;
-    SendMessageW(G.cb_modello, CB_SETCURSEL, selezione, 0);
+    SendMessageW(G.cb_modello, CB_SETCURSEL, modello_selezionato(), 0);
     x_elenca();
 }
 
@@ -1910,7 +1875,7 @@ static void crea_controlli(void) {
     { const wchar_t *t[] = {L"feature", TR(L"picco", L"peak"), TR(L"sul token", L"on token"), TR(L"token accesi", L"tokens lit"), TR(L"etichetta", L"label")}; int l[] = {70, 60, 90, 90, 260}; lv_colonne(G.lista1, t, l, 5); }
 
     // 2. confronta
-    lbl_a = etichetta_statica(TR(L"Gruppo A (una frase per riga)", L"Group A (one sentence per line)"), 1);
+    lbl_a = etichetta_statica(TR(L"Gruppo A", L"Group A"), 1);
     lbl_b = etichetta_statica(TR(L"Gruppo B", L"Group B"), 1);
     G.gruppo_a = crea(L"EDIT", ESEMPIO_A, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_A, 1);
     G.gruppo_b = crea(L"EDIT", ESEMPIO_B, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_GRUPPO_B, 1);
@@ -2014,8 +1979,12 @@ static int durata_visibile(void);
 
 static void aggiorna_esplora(void);
 static void mostra_pagina(int p) {
+    if (p != G.pagina && !G.occupato && !G.scaricando && !G.carica_vis) stato(L"");
     if (p == 4) x_elenca();
-    if (p != 4) { x_ferma(); if(G.pagina==4) SetWindowTextW(G.win,L"Sonda"); }
+    if (p != 4) x_ferma();
+    wchar_t titolo[128];
+    swprintf(titolo,128,L"Sonda  ·  %ls",NOMI_SCHEDE[p]);
+    SetWindowTextW(G.win,titolo);
     G.pagina = p;
     if (G.tab) InvalidateRect(G.tab, NULL, FALSE);
     disponi();
@@ -2475,6 +2444,7 @@ static void scatta_foto(void) {
     HDC dc0 = GetDC(G.win), dc = CreateCompatibleDC(dc0);
     HBITMAP bm = CreateCompatibleBitmap(dc0, w, hh);
     SelectObject(dc, bm);
+    RedrawWindow(G.win, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
     PrintWindow(G.win, dc, 2 /* PW_RENDERFULLCONTENT */);
     BITMAPINFOHEADER bi = {sizeof bi, w, -hh, 1, 24, BI_RGB};
     int riga = (w * 3 + 3) & ~3;
@@ -2589,13 +2559,13 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         HWND c=(HWND)lp; HDC dc=(HDC)wp;
         wchar_t cls[64]; GetClassNameW(c,cls,64);
         int edit=!lstrcmpiW(cls,L"Edit");
-        COLORREF fond=edit?CAMPO:c==G.stato?TELA:CARTA;
+        COLORREF fond=edit?CAMPO:CARTA;
         COLORREF fg=INCHIOSTRO;
         if(c==G.stato||c==G.info3||c==G.guida_st||c==X.guida||c==lbl_strato||c==lbl_modello) fg=SECONDARIO;
         if(c==lbl_a||c==lbl_orig||c==X.valore[MIN_A]) fg=INDACO;
         if(c==X.live||c==lbl_b||c==lbl_mod||c==X.valore[MIN_B]) fg=MENTA;
         SetTextColor(dc,fg); SetBkColor(dc,fond);
-        return (LRESULT)(edit?V.campo:c==G.stato?V.fondo:GetStockObject(WHITE_BRUSH));
+        return (LRESULT)(edit?V.campo:GetStockObject(WHITE_BRUSH));
     }
     case WM_DRAWITEM:
         if (((DRAWITEMSTRUCT *)lp)->CtlType == ODT_COMBOBOX) { ui_voce((DRAWITEMSTRUCT *)lp); return TRUE; }
@@ -2847,7 +2817,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (CAT[G.modello_caricato].chat_qwen3)
             stato(TR(L"Strato %d · Ultima posizione prima della risposta · SAE del modello Base.",
                      L"Layer %d · Last position before the reply · Base model SAE."), c->strato);
-        else stato(TR(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", L"Comparison done at layer %d: on top the features that fire more in A, below those that fire more in B."), c->strato);
+        else stato(TR(L"Confronto completato allo strato %d. Prima le feature più attive in A, poi quelle in B.", L"Comparison done at layer %d: on top the features that fire more in A, below those that fire more in B."), c->strato);
         free(c->r); free(c);
         prova_fine();
         return 0;
@@ -2869,7 +2839,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(G.info3, (wchar_t *)lp); free((void *)lp);
         stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") :
               G.ultimo_spegni ? TR(L"Fatto: a sinistra il modello com'è, a destra con la feature spenta.", L"Done: on the left the model as it is, on the right with the feature switched off.")
-                              : TR(L"Fatto: a sinistra il modello com'è, a destra con lo steering.", L"Done: on the left the model as it is, on the right with steering."));
+                              : TR(L"Generazione completata.", L"Done: on the left the model as it is, on the right with steering."));
         prova_fine();
         return 0;
     case WM_NOME: {
@@ -2939,6 +2909,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     wchar_t file_ssh[MAX_PATH];
     ssh_predefiniti(&profili_ssh);
     if(ssh_file(file_ssh))ssh_carica(&profili_ssh,file_ssh);
+    int apri_server = 0;
     int carica_subito = 0, apri_token = 0, apri_mistral = 0, apri_steering = 0;
     int prova_w = 0, prova_h = 0, attenua = 0, pod = 0;
     const wchar_t *limite_token = NULL, *decadimento = NULL, *strati = NULL, *inizio = NULL, *gruppi[2] = {NULL,NULL};
@@ -2947,6 +2918,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         else if (!wcscmp(argv[i], L"--steering")) apri_steering = 1;
         else if (!wcscmp(argv[i], L"--attenua")) attenua = 1;
         else if (!wcscmp(argv[i], L"--classico")) G.classico = 1;
+        else if (!wcscmp(argv[i], L"--server-ssh")) apri_server = 1;
         else if (!wcscmp(argv[i], L"--pod")) pod = apri_steering = 1;
         else if (!wcscmp(argv[i], L"--mistral")) apri_mistral = apri_token = 1;
     for (int i = 1; i + 1 < argc; i++) {
@@ -3062,7 +3034,6 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     char p[MAX_PATH];
     if (apri_mistral) {
         if(G.prova) prova_fine();
-        SetWindowTextW(G.win,L"Sonda  /  Predict  ·  DwarfStar");
         stato(TR(L"Verifica il profilo SSH e premi Collega quando il server è pronto.",L"Check your SSH profile and click Connect when the server is ready."));
         SetFocus(X.risposta); SendMessageW(X.risposta,EM_SETSEL,-1,-1);
     }
@@ -3070,9 +3041,9 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         stato(TR(L"Premi Genera quando il server è acceso.", L"Press Generate when the server is on."));
         if (G.prova == 3) prova_avvia(); else SetFocus(G.prompt);
     }
-    else if (apri_token && x_locale()) {
+    else if (apri_token && (x_locale() || !carica_subito)) {
         if (G.prova == 9) prova_avvia();
-        else SetFocus(X.vai);
+        else SetFocus(IsWindowEnabled(X.vai) ? X.vai : X.file);
     }
     else if (!G.modello_scelto) {
         stato(TR(L"Scegli un modello dal menu in alto per iniziare.", L"Choose a model from the menu at the top to start."));
@@ -3088,6 +3059,7 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     else if (G.prova == 5) prova_avvia();
     else stato(TR(L"Scegli un modello. I file .gguf vanno nella cartella dei modelli (impostata in sonda.ini).", L"Choose a model. The .gguf files go in the models folder (set in sonda.ini)."));
 
+    if(apri_server && !G.prova)server_impostazioni();
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0)) {
         if ((m.message==WM_KEYDOWN || m.message==WM_MOUSEWHEEL) && (GetKeyState(VK_CONTROL)&0x8000)) {

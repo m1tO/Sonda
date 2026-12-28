@@ -45,7 +45,7 @@ Use ssh-agent for encrypted keys. Remote inference sends your prompts and any co
 Version 2.1 includes Token Explorer and Directional steering in the Windows installer.
 
 Write a text and see the probability of every possible next token, over the whole vocabulary. Two sampling
-profiles, A and B, share temperature, Top-K and Top-P and have their own Min-P: coloured **Cutoff A** and
+profiles, A and B, share the same temperature. Each has its own Min-P. The coloured **Cutoff A** and
 **Cutoff B** lines show where each one stops. Type the values or use the sliders, pick a token by hand, undo it,
 or generate up to 8 continuations per profile and compare them. The model runs in one of two places:
 
@@ -99,7 +99,7 @@ Lo steering remoto richiede Mistral 5 con la patch su una GPU singola. La verifi
 
 Dalla versione 2.1 trovi Token Explorer e Directional steering anche nell’installer.
 
-Scrivi un testo e vedi la probabilità di ogni possibile token successivo, su tutto il vocabolario. I due profili di campionamento A e B hanno in comune temperatura, Top-K e Top-P e ciascuno il proprio Min-P: le righe colorate **Cutoff A** e **Cutoff B** mostrano dove si ferma ognuno. I valori si scrivono a mano o si regolano coi cursori. Puoi scegliere tu un token, annullarlo, oppure generare fino a 8 continuazioni per profilo e confrontarle.
+Scrivi un testo e vedi la probabilità di ogni possibile token successivo, su tutto il vocabolario. I due profili di campionamento A e B condividono la temperatura e hanno ciascuno il proprio Min-P. Le righe colorate **Cutoff A** e **Cutoff B** mostrano dove si ferma ognuno. I valori si scrivono a mano o si regolano coi cursori. Puoi scegliere tu un token, annullarlo, oppure generare fino a 8 continuazioni per profilo e confrontarle.
 
 In alto scegli dove gira il modello:
 
@@ -131,6 +131,7 @@ Sonda è distribuita con licenza [MIT](LICENSE).
 Quello che Sonda usa o scarica ha le sue licenze:
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): MIT, inclusa nell'installer.
+- [DwarfStar](https://github.com/antirez/ds4) di antirez (The ds4.c authors): MIT. Il Directional steering ne riprende il metodo, `c/ds4/steering.patch` contiene parti del suo codice. La licenza completa è in [LICENSE-ds4.txt](c/ds4/LICENSE-ds4.txt), inclusa nell'installer.
 - [termbox2](https://github.com/termbox/termbox2) (versione da terminale): MIT.
 - `puff.c` di Mark Adler (decompressione gzip, dalla distribuzione di [zlib](https://github.com/madler/zlib)): licenza zlib.
 - Modelli [Qwen3 e Qwen3.5](https://huggingface.co/Qwen) e SAE [Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50): Apache 2.0. I file GGUF vengono da [mradermacher](https://huggingface.co/mradermacher); quello del modello che propone i nomi (Qwen3-4B-Instruct-2507, Apache 2.0) da [unsloth](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF).

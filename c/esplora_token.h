@@ -12,17 +12,16 @@ enum { XT_PROMPT = 700, XT_VAI, XT_PASSO, XT_AUTO, XT_STOP, XT_INDIETRO,
 // Due sorgenti per chi usa la scheda: questo PC (tasto Ollama) o DwarfStar. Sul PC il modello
 // è del catalogo, condiviso con le altre schede, oppure un altro GGUF aperto solo qui.
 enum { CATALOGO, SUL_PC, DWARFSTAR };
-enum { PREVEDI, COLLEGA, CARICA, SCARICA, ANNULLA, CARICAMENTO };
+enum { XT_CARICATO, COLLEGA, CARICA, SCARICA, ANNULLA, CARICAMENTO, XT_RICOMINCIA };
 typedef struct {
     int mod, presente, ollama;       // mod < 0: file fuori dal catalogo
     char file[4*MAX_PATH];
     wchar_t nome[MAX_PATH], peso[32];
 } VoceMenu;
-enum { TEMP_X, MIN_A, MIN_B, TOP_K, TOP_P, N_SLIDER };
+enum { TEMP_X, MIN_A, MIN_B, N_SLIDER };
 enum { XT_NUMERO=820 };
 static const struct { int scala, minimo, massimo, iniziale; } x_limiti[N_SLIDER]={
-    [TEMP_X]={100,0,300,100}, [MIN_A]={1000,0,1000,50}, [MIN_B]={1000,0,1000,5},
-    [TOP_K]={1,0,1024,0}, [TOP_P]={100,1,100,100}
+    [TEMP_X]={100,0,300,100}, [MIN_A]={1000,0,1000,50}, [MIN_B]={1000,0,1000,5}
 };
 typedef struct { char *byte; int len, fine; wchar_t *titolo; } VoceToken;
 typedef struct { VoceToken *v; int n; } Lessico;
@@ -52,7 +51,7 @@ static struct {
     // I numeri digitati possono avere più decimali dei passi del cursore.
     double param[N_SLIDER], prima[N_SLIDER];
     int caricato;            // modello del catalogo appena aperto: si prevede subito
-    int manca;               // il tasto in alto è il prossimo passo da fare
+    int azione;              // stato visualizzato accanto al modello
     int aggiorno_numero;
     HWND cutoff[2];
     int confine[2];
@@ -98,11 +97,12 @@ static void x_libera(Lessico *l) {
     free(l->v); *l = (Lessico){0};
 }
 
-// Cosa fa il tasto in alto a destra: il passo che manca per arrivare alla previsione.
+// Quando il modello è pronto la previsione si aggiorna automaticamente.
 static int x_azione(void) {
     char p[MAX_PATH];
-    if (x_remoto()) return X.collegato ? PREVEDI : COLLEGA;
-    if (x_pronto()) return PREVEDI;
+    if (x_remoto() && !X.collegato) return COLLEGA;
+    if (x_remoto() && !X.voc.n && X.busy) return CARICAMENTO;
+    if (x_pronto()) return X.nn >= 4097 ? XT_RICOMINCIA : XT_CARICATO;
     if (lavoro_attivo == lav_carica || X.busy) return CARICAMENTO;
     if (G.scaricando) return ANNULLA;
     if (!x_locale() && G.modello_scelto && !percorso_modello(G.modello, p, sizeof p)) return SCARICA;
@@ -146,7 +146,7 @@ static void x_svuota(int tutto) {
     free(X.c); X.c = NULL;
     free(X.prefisso); X.prefisso = NULL;
     if (tutto) {
-        SetWindowTextW(X.nome_server,TR(L"Collega il server per leggere il modello",L"Connect to the server to read the model"));
+        SetWindowTextW(X.nome_server,TR(L"Modello del server",L"Server model"));
         X.collegato = 0; x_libera(&X.voc); ds_chiudi(&X.ds); }
     SetWindowTextW(X.input, TR(L"▸  Input del modello", L"▸  Model input"));
     SetWindowTextW(X.live, x_remoto() && !X.collegato ? TR(L"Da collegare",L"Disconnected") : TR(L"In attesa",L"Waiting"));
@@ -155,14 +155,14 @@ static void x_svuota(int tutto) {
 
 static void x_tasti(int pronto) {
     if (!X.vai) return;
-    if(G.pagina==4) SetWindowTextW(G.win,x_remoto()?L"Sonda  /  Predict  ·  DwarfStar":L"Sonda  /  Predict  ·  llama.cpp");
     int libero = !G.occupato, remoto = x_remoto(), modo = ComboBox_GetCurSel(X.modo);
     x_allinea();
     pronto = libero && x_pronto();
     int puo = libero && (remoto || pronto), azione = x_azione();
     int passo = puo && X.c && !X.fine;
-    X.manca = azione!=PREVEDI;
-    EnableWindow(X.vai, azione==ANNULLA ? !G.ferma_download : puo || (libero && X.voce>=0));
+    X.azione = azione;
+    EnableWindow(X.vai, azione==ANNULLA ? !G.ferma_download :
+                 azione!=XT_CARICATO && azione!=CARICAMENTO && libero && (remoto || pronto || X.voce>=0));
     if (!X.c && !X.busy && !X.errore && !X.fine) x_scrivi(X.info,x_invito());
     for(int j=0;j<2;j++) EnableWindow(X.cutoff[j],X.c && X.confine[j]>=0);
     EnableWindow(X.passo, passo); EnableWindow(X.auto_bt, passo);
@@ -183,8 +183,9 @@ static void x_tasti(int pronto) {
     }
     EnableWindow(X.pulisci, GetWindowTextLengthW(X.risposta)>0 || X.corrente);
     for(int j=0;j<2;j++) EnableWindow(X.genera[j], passo);
-    const wchar_t *azioni[]={TR(L"Prevedi",L"Predict"),TR(L"Collega",L"Connect"),TR(L"Carica",L"Load"),
-        TR(L"Scarica",L"Download"),TR(L"Annulla",L"Cancel"),TR(L"Caricamento…",L"Loading…")};
+    const wchar_t *azioni[]={TR(L"Caricato",L"Loaded"),TR(L"Collega",L"Connect"),TR(L"Carica",L"Load"),
+        TR(L"Scarica",L"Download"),TR(L"Annulla",L"Cancel"),TR(L"Caricamento…",L"Loading…"),
+        TR(L"Ricomincia",L"Restart")};
     x_scrivi(X.vai,azioni[azione]);
     SetWindowTextW(X.guida, modo==1 ? TR(L"Mistral inserisce [THINK][/THINK] prima della risposta.",L"Mistral inserts [THINK][/THINK] before the reply.") :
         modo==2 ? TR(L"Mistral apre [THINK] prima del testo dell’assistente.",L"Mistral opens [THINK] before the assistant text.") :
@@ -325,8 +326,7 @@ static void x_calcola(void) {
     if(V.grafico) InvalidateRect(V.grafico,NULL,FALSE);
     if (!X.c) return;
     wchar_t s[320];
-    X.dist = distribuisci(X.c, X.voc.n, X.param[TEMP_X], X.param[MIN_A],
-                           X.param[MIN_B], (int)X.param[TOP_K], X.param[TOP_P]);
+    X.dist = distribuisci(X.c, X.voc.n, X.param[TEMP_X], X.param[MIN_A], X.param[MIN_B]);
     int trovati=x_filtra();
     swprintf(s,320,TR(L"%d di %d token    ·    %.3f bit",L"%d of %d tokens    ·    %.3f bits"),trovati,X.voc.n,X.dist.bit);
     virgola(s); SetWindowTextW(X.info,s);
@@ -334,13 +334,10 @@ static void x_calcola(void) {
 
 static void x_scrivi_numero(int i) {
     wchar_t s[32];
-    if(i==TOP_K) swprintf(s,32,L"%d",(int)X.param[i]);
-    else {
-        swprintf(s,32,L"%.5f",X.param[i]);
-        int n=(int)wcslen(s), minimo=i==MIN_A || i==MIN_B ? 3 : 2;
-        while(n>minimo+2 && s[n-1]==L'0') s[--n]=0;
-        virgola(s);
-    }
+    swprintf(s,32,L"%.5f",X.param[i]);
+    int n=(int)wcslen(s), minimo=i==TEMP_X ? 2 : 3;
+    while(n>minimo+2 && s[n-1]==L'0') s[--n]=0;
+    virgola(s);
     X.aggiorno_numero=1;
     SetWindowTextW(X.valore[i],s);
     X.aggiorno_numero=0;
@@ -373,7 +370,7 @@ static int x_leggi_numero(int i,double *val) {
             if(sep) scala*=10;
             if(n>1024*scala) return 0;
             cifre++;
-        } else if((*p=='.' || *p==',') && !sep && i!=TOP_K) sep=1;
+        } else if((*p=='.' || *p==',') && !sep) sep=1;
         else break;
     }
     while(*p==' ' || *p=='\t') p++;
@@ -394,12 +391,10 @@ static void x_nota_numero(int i,int errore) {
     const wchar_t *limiti[]={
         TR(L"Temperatura da 0 a 3",L"Temperature from 0 to 3"),
         TR(L"Min-P A da 0 a 1",L"Min-P A from 0 to 1"),
-        TR(L"Min-P B da 0 a 1",L"Min-P B from 0 to 1"),
-        TR(L"Top-K da 0 a 1024 (0 = tutti)",L"Top-K from 0 to 1024 (0 = all)"),
-        TR(L"Top-P da 0,01 a 1",L"Top-P from 0.01 to 1")
+        TR(L"Min-P B da 0 a 1",L"Min-P B from 0 to 1")
     };
     stato(L"%ls  ·  %ls  ·  %ls",limiti[i],
-        i==TOP_K?TR(L"Solo interi",L"Integers only"):TR(L"Fino a 5 decimali",L"Up to 5 decimal places"),
+        TR(L"Fino a 5 decimali",L"Up to 5 decimal places"),
         errore?TR(L"Valore non valido",L"Invalid value"):TR(L"Invio conferma, Esc annulla",L"Enter to confirm, Esc to cancel"));
 }
 
@@ -619,7 +614,7 @@ static int x_avvia(void) {
 
 static void x_scegli(int r, int profilo) {
     if (G.occupato || !X.c || r < 0 || r >= X.voc.n || X.fine) return;
-    if (X.nn >= 4097) { x_ferma(); stato(TR(L"Albero pieno. Premi Prevedi per ricominciare.", L"Tree full. Press Predict to restart.")); return; }
+    if (X.nn >= 4097) { x_ferma(); stato(TR(L"Albero pieno. Premi «Ricomincia».", L"Tree full. Click Restart.")); return; }
     int id = X.c[r].id;
     wchar_t s[220];
     wchar_t prob[40];
@@ -981,6 +976,7 @@ static void x_comando(int id, int cod) {
     switch(id) {
     case XT_LOCALE: case XT_DS: x_usa_remoto(id==XT_DS); break;
     case XT_VAI:
+        if (!IsWindowEnabled(X.vai)) break;
         if (x_azione()==ANNULLA) { G.ferma_download=1; aggiorna_tasti(); break; }
         if (X.sorgente==CATALOGO && !x_pronto()) { SendMessageW(G.win,WM_COMMAND,ID_SCARICA_MODELLO,0); break; }
         if (X.nn>=4097) x_svuota(0);
@@ -1060,7 +1056,7 @@ static void x_crea(void) {
     X.sorgenti[1]=crea(L"BUTTON",L"DwarfStar",BS_AUTORADIOBUTTON,0,XT_DS,4);
     Button_SetCheck(X.sorgenti[0],BST_CHECKED);
     X.host = crea(L"BUTTON", server_attivo()->nome, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 0, XT_HOST, 4);
-    X.vai = crea(L"BUTTON", TR(L"Prevedi", L"Predict"), BS_PUSHBUTTON | WS_TABSTOP, 0, XT_VAI, 4);
+    X.vai = crea(L"BUTTON", TR(L"Carica", L"Load"), BS_PUSHBUTTON | WS_TABSTOP, 0, XT_VAI, 4);
     X.profilo = crea(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, XT_PROFILO, 4);
     ComboBox_AddString(X.profilo, TR(L"Profilo A", L"Profile A"));
     ComboBox_AddString(X.profilo, TR(L"Profilo B", L"Profile B"));
@@ -1097,7 +1093,7 @@ static void x_crea(void) {
     for(int i=0;i<N_SLIDER;i++) {
         X.slider[i]=crea(TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,0,800+i,4);
         SendMessageW(X.slider[i],TBM_SETRANGE,TRUE,MAKELPARAM(x_limiti[i].minimo,x_limiti[i].massimo));
-        SendMessageW(X.slider[i],TBM_SETPAGESIZE,0,i==TOP_K?10:5);
+        SendMessageW(X.slider[i],TBM_SETPAGESIZE,0,5);
     }
     x_predefiniti(); x_svuota(0);
 }

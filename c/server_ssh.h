@@ -50,7 +50,9 @@ static int ssh_valido(const ServerSSH *p) {
 
 // Gli argomenti locali vanno direttamente a CreateProcessW. I due percorsi remoti
 // passano anche dalla shell Linux, perciò accettano solo caratteri semplici.
-static int ssh_comando(const ServerSSH *p, int prova, wchar_t *exe, wchar_t *cmd) {
+enum { SSH_SESSIONE, SSH_CONTROLLO, SSH_CONFIG };
+static int ssh_comando(const ServerSSH *p, int modo, wchar_t *exe, wchar_t *cmd) {
+    int prova=modo==SSH_CONTROLLO, config=modo==SSH_CONFIG;
     if (!ssh_valido(p)) return 0;
     UINT n=GetSystemDirectoryW(exe, MAX_PATH-24);
     if (!n || n>=MAX_PATH-24) return 0;
@@ -61,14 +63,15 @@ static int ssh_comando(const ServerSSH *p, int prova, wchar_t *exe, wchar_t *cmd
         L"cd %ls && exec ./sonda-ds4 %ls",p->cartella,p->modello,p->modello);
     if (k<=0 || k>=1024) return 0;
     k=swprintf(cmd,SSH_CMD,
-        L"ssh.exe -T -a -x -o ClearAllForwardings=yes -o PermitLocalCommand=no "
+        L"ssh.exe %ls-T -a -x -o ClearAllForwardings=yes -o PermitLocalCommand=no "
         L"-o ConnectTimeout=12 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "
-        L"-o PreferredAuthentications=publickey %ls %ls%ls %ls%ls %ls%ls%ls %ls \"%ls\"",
+        L"-o PreferredAuthentications=publickey %ls %ls%ls %ls%ls %ls%ls%ls %ls %ls%ls%ls",
+        config ? L"-G " : L"",
         prova ? L"-o BatchMode=no -o StrictHostKeyChecking=ask" :
                 L"-o BatchMode=yes -o StrictHostKeyChecking=yes",
         *p->porta ? L"-p " : L"", p->porta, *p->utente ? L"-l " : L"", p->utente,
         *p->chiave ? L"-o IdentitiesOnly=yes -i \"" : L"", p->chiave, *p->chiave ? L"\"" : L"",
-        p->host,remoto);
+        p->host,config ? L"" : L"\"",config ? L"" : remoto,config ? L"" : L"\"");
     return k>0 && k<SSH_CMD;
 }
 

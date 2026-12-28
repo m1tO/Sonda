@@ -18,7 +18,19 @@ static int ui_peso(HDC dc, RECT r, const VoceMenu *v, int acceso) {
     scritta(dc,area(x,r.top,stato_l,r.bottom-r.top),v->ollama?L"Ollama":v->presente?TR(L"Sul PC",L"On PC"):TR(L"Da scaricare",L"To download"),V.piccolo,c,0);
     return peso+px(v->presente?62:112)+px(8);
 }
-// Righe dei menu a tendina, coi colori di Sonda invece del blu di Windows.
+// I due selettori condividono la presentazione; solo Token Explorer ammette
+// GGUF esterni al catalogo. Non si apre alcun file durante il disegno.
+static const VoceMenu *ui_modello(HWND h,int n) {
+    if(n<0)return NULL;
+    if(h==X.file)return n<X.n_voci?&X.voci[n]:NULL;
+    if(h==G.cb_modello)for(int i=0;i<X.n_voci;i++)if(X.voci[i].mod==n)return &X.voci[i];
+    return NULL;
+}
+// A menu aperto Windows sposta la selezione provvisoria sotto il puntatore.
+// La spunta e il campo in alto seguono solo la scelta confermata.
+static int ui_scelta_modello(HWND h) {
+    return h==X.file ? X.voce : modello_selezionato();
+}
 static void ui_voce(const DRAWITEMSTRUCT *d) {
     if(d->itemState&ODS_COMBOBOXEDIT) { InvalidateRect(d->hwndItem,NULL,FALSE); return; }   // chiuso: ui_pulsante
     if(d->itemID==(UINT)-1) return;
@@ -28,22 +40,24 @@ static void ui_voce(const DRAWITEMSTRUCT *d) {
     int n=(int)d->itemID, len=(int)SendMessageW(d->hwndItem,CB_GETLBTEXTLEN,n,0);
     wchar_t *s=calloc(len>0?len+1:1,sizeof *s);
     if(s && len>0) SendMessageW(d->hwndItem,CB_GETLBTEXT,n,(LPARAM)s);
-    pieno(dc,r,d->itemState&ODS_SELECTED?LILLA:CARTA);
+    int modello=d->hwndItem==G.cb_modello || d->hwndItem==X.file;
+    int scelto=modello && ui_scelta_modello(d->hwndItem)==n;
+    COLORREF sfondo=(d->itemState&ODS_SELECTED) ? (modello?TELA:LILLA) : CARTA;
+    pieno(dc,r,scelto?LILLA:sfondo);
     RECT t=r; t.left+=px(12); t.right-=px(12);
-    int scelto=0;
-    if(d->hwndItem==X.file && n<X.n_voci) {
-        scelto=n==X.voce;
-        if(n && X.voci[n-1].presente && !X.voci[n].presente) pieno(dc,area(0,0,r.right,1),RGB(199,207,225));
+    const VoceMenu *voce=ui_modello(d->hwndItem,n);
+    if(modello) {
+        if(d->hwndItem==X.file && voce && n && X.voci[n-1].presente && !voce->presente) pieno(dc,area(0,0,r.right,1),RGB(199,207,225));
         if(scelto) {
             HPEN p=CreatePen(PS_SOLID,px(2),INDACO); HGDIOBJ old=SelectObject(dc,p);
             int x=t.left, cy=r.bottom/2;
             MoveToEx(dc,x,cy,NULL); LineTo(dc,x+px(4),cy+px(4)); LineTo(dc,x+px(12),cy-px(5));
             SelectObject(dc,old); DeleteObject(p);
         }
-        t.right-=ui_peso(dc,t,&X.voci[n],1);
+        if(voce) t.right-=ui_peso(dc,t,voce,1);
         t.left+=px(22);
     }
-    if(s) scritta(dc,t,s,scelto?G.font_b:G.font,scelto?INDACO:INCHIOSTRO,0);
+    if(s) scritta(dc,t,voce?voce->nome:s,scelto?G.font_b:G.font,scelto?INDACO:INCHIOSTRO,0);
     free(s);
     BitBlt(d->hDC,d->rcItem.left,d->rcItem.top,r.right,r.bottom,dc,0,0,SRCCOPY);
     SelectObject(dc,prima); DeleteObject(b); DeleteDC(dc);
@@ -64,12 +78,13 @@ static void ui_suggerimento(HWND h) {
 }
 static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     wchar_t s[320]={0}; GetWindowTextW(h,s,320);
-    if(h==G.cb_modello && !s[0]) wcscpy(s,TR(L"Scegli un modello…",L"Choose a model…"));
-    if(h==X.file && !s[0]) wcscpy(s,TR(L"Scegli un modello…",L"Choose a model…"));
     int on=IsWindowEnabled(h), hover=h==V.sopra && on, focus=GetFocus()==h;
     int stato=combo?0:(int)SendMessageW(h,BM_GETSTATE,0,0);
-    int prim=h==G.analizza || h==G.confronta || h==G.genera || h==G.mostra || h==X.passo || h==G.salva || (h==X.vai && X.manca);
-    int altro=h==X.auto_bt || h==X.genera[0] || h==X.cutoff[0] || h==G.suggerisci || h==G.bt_modello;
+    int selettore=h==G.cb_modello || h==X.file;
+    int fonte=h==X.sorgenti[0] || h==X.sorgenti[1];
+    int scheda=fonte || h==G.da_gruppi || h==G.da_feature || h==G.attenua_st || h==G.aggiungi_st;
+    int prim=h==G.analizza || h==G.confronta || h==G.genera || h==G.mostra || h==X.passo || h==G.salva;
+    int altro=h==X.auto_bt || h==X.genera[0] || h==X.cutoff[0] || h==G.suggerisci || h==G.bt_modello || h==X.vai;
     int radio=!combo && (tipo_pulsante(h)==BS_AUTORADIOBUTTON || tipo_pulsante(h)==BS_AUTOCHECKBOX);
     int scelto=radio && (stato&BST_CHECKED), premuto=stato&BST_PUSHED;
     COLORREF sf=prim?INDACO:altro||scelto?LILLA:CARTA;
@@ -84,7 +99,21 @@ static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     else if (hover||premuto) {
         sf=mescola(sf,prim?RGB(28,16,105):INDACO,premuto?.19:hover&&prim?.16:.07); bordo=INDACO;
     }
+    if(scheda && !focus && !hover && !premuto) {
+        sf=on&&scelto?LILLA:TELA;
+        bordo=sf;
+        testo=!on?RGB(137,148,165):scelto?INDACO:SECONDARIO;
+    }
+    if(!on && (h==X.indietro || h==X.input || h==X.ripristina))sf=bordo=CARTA;
+    if(combo && on && !focus && !hover)bordo=RGB(208,216,229);
+    if(h==G.impostazioni && !focus && !hover)sf=bordo=CARTA;
     pieno(dc,r,CARTA);
+    if(!on && ((h==X.vai && X.azione==XT_CARICATO) ||
+               (h==G.bt_modello && G.disp_modello>=SU_CPU && G.modello_in_coda<0 && lavoro_attivo!=lav_carica))){
+        scritta(dc,area(px(6),0,px(22),r.bottom),L"\xE73E",V.icone,MENTA,DT_CENTER);
+        r.left=px(33);
+        scritta(dc,r,s,G.font,MENTA,0);return;
+    }
     tondo(dc,r,sf,focus?INDACO:bordo,7);
     if (focus) { RECT a=r; InflateRect(&a,-px(3),-px(3)); tondo(dc,a,sf,prim?CARTA:RGB(155,146,238),5); }
     const wchar_t *icona=ui_icona(h);
@@ -96,16 +125,52 @@ static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
         MoveToEx(dc,x-px(5),cy-px(2),NULL); LineTo(dc,x,cy+px(3)); LineTo(dc,x+px(5),cy-px(2));
         SelectObject(dc,old); DeleteObject(p); r.right-=px(h==X.profilo?21:30);
     }
-    if (radio) {
+    if (radio && !scheda) {
         int x=px(17);
         tondo(dc,area(x-px(7),cy-px(7),px(14),px(14)),CARTA,scelto?INDACO:SECONDARIO,7);
         if(scelto) tondo(dc,area(x-px(4),cy-px(4),px(8),px(8)),INDACO,INDACO,4);
         r.left=px(24);
     }
     InflateRect(&r,-px(combo && h!=X.profilo?10:6),0);
-    if(h==X.file && X.voce>=0 && X.voce<X.n_voci) r.right-=ui_peso(dc,r,&X.voci[X.voce],on);
+    if(selettore) {
+        int indice=ui_scelta_modello(h);
+        const VoceMenu *v=ui_modello(h,indice);
+        if(indice<0) wcscpy(s,TR(L"Scegli un modello…",L"Choose a model…"));
+        else if(!v && h==G.cb_modello && indice<N_CAT)
+            swprintf(s,_countof(s),L"%hs",CAT[indice].nome);
+        if(v) {
+            int peso=px(79);
+            if(v->ollama && r.right-r.left>px(350))peso=px(156);
+            wchar_t meta[80];
+            swprintf(meta,80,L"%ls%ls",v->ollama && peso>px(80)?L"Ollama  ·  ":L"",v->peso);
+            scritta(dc,area(r.right-peso,0,peso,r.bottom),meta,V.piccolo,SECONDARIO,DT_RIGHT);
+            r.right-=peso+px(8);
+            scritta(dc,r,v->nome,G.font_b,testo,0);return;
+        }
+    }
+    if(h==G.cb_strato){
+        const wchar_t *prefix=TR(L"Strato ",L"Layer ");
+        if(!wcsncmp(s,prefix,wcslen(prefix)))memmove(s,s+wcslen(prefix),(wcslen(s)-wcslen(prefix)+1)*sizeof *s);
+    }
+    if(fonte) {
+        int remoto=h==X.sorgenti[1], x=px(14), dy=px(5), k=px(15);
+        HPEN pen=CreatePen(PS_SOLID,1,testo);HGDIOBJ old=SelectObject(dc,pen),br=SelectObject(dc,GetStockObject(NULL_BRUSH));
+        if(remoto){
+            for(int i=0;i<2;i++){
+                int y=cy+px(i*8-7);
+                RoundRect(dc,x,y,x+k,y+px(6),px(3),px(3));
+                pieno(dc,area(x+px(3),y+px(2),px(2),px(2)),testo);
+            }
+        }else{
+            RoundRect(dc,x,cy-dy-px(1),x+k,cy+dy-px(1),px(3),px(3));
+            MoveToEx(dc,x+k/2,cy+dy,NULL);LineTo(dc,x+k/2,cy+dy+px(2));
+            MoveToEx(dc,x+px(3),cy+dy+px(2),NULL);LineTo(dc,x+k-px(3),cy+dy+px(2));
+        }
+        SelectObject(dc,old);SelectObject(dc,br);DeleteObject(pen);
+        r.left=x+k+px(8);
+    }
     int piccolo=h==X.indietro||h==X.ripristina;
-    scritta(dc,r,s,h==X.file?G.font_b:combo?G.font:piccolo?V.piccolo:G.font_b,testo,combo||radio||h==X.input?0:DT_CENTER);
+    scritta(dc,r,s,combo?G.font:piccolo?V.piccolo:G.font_b,testo,combo||(radio&&!scheda)||fonte||h==X.input?0:DT_CENTER);
 }
 static void ui_cursore(HDC dc, HWND h, RECT r) {
     // La manopola disegnata è più grande di quella di Windows.
@@ -124,7 +189,7 @@ static void ui_cursore(HDC dc, HWND h, RECT r) {
     tondo(dc,area(x-d/2,y-d/2,d,d),CARTA,CARTA,5);
 }
 static void ui_testata(HDC dc, HWND h, RECT rc) {
-    pieno(dc,rc,RGB(242,244,251));
+    pieno(dc,rc,RGB(244,246,250));
     int n=Header_GetItemCount(h);
     for (int i=0;i<n;i++) {
         RECT r; Header_GetItemRect(h,i,&r);
@@ -222,23 +287,23 @@ static void crea_font(void) {
     HFONT vecchi[]={G.font,G.font_b,G.font_mono,G.font_mono_b,G.font_titolo,V.marchio,V.piccolo,V.grande,V.dati,V.numeri,V.icone};
     G.font=ui_font(16,400,L"Segoe UI"); G.font_b=ui_font(16,600,L"Segoe UI");
     G.font_titolo=ui_font(18,600,L"Segoe UI");
-    G.font_mono=ui_font(18,400,L"Consolas"); G.font_mono_b=ui_font(18,700,L"Consolas");
-    V.marchio=ui_font(26,700,L"Segoe UI"); V.piccolo=ui_font(15,400,L"Segoe UI");
+    G.font_mono=ui_font(17,400,L"Consolas"); G.font_mono_b=ui_font(17,700,L"Consolas");
+    V.marchio=ui_font(25,700,L"Segoe UI"); V.piccolo=ui_font(15,400,L"Segoe UI");
     V.numeri=ui_font(14,400,L"Segoe UI");
     // Senza ClearType: sulle icone lascerebbe un bordino colorato.
     V.icone=CreateFontW(-px(17),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe MDL2 Assets");
-    V.grande=ui_font(21,600,L"Segoe UI"); V.dati=ui_font(17,400,L"Segoe UI");
+    V.grande=ui_font(19,600,L"Segoe UI"); V.dati=ui_font(17,400,L"Segoe UI");
     HIMAGELIST vecchia=V.righe;
     V.righe=ImageList_Create(1,px(32),ILC_COLOR32,1,1);
     for(int i=0;i<G.n_ctl;i++) {
         HWND h=G.ctl[i].h; wchar_t cls[64]; GetClassNameW(h,cls,64);
         HFONT f=G.font;
-        if (h==G.testo||h==G.prompt||h==G.orig||h==G.mod) f=G.font_mono;
+        if (h==G.testo||h==G.prompt||h==G.orig||h==G.mod||h==G.inizio) f=V.dati;
         if(h==X.prompt||h==X.risposta||h==X.dettagli) f=V.dati;
         if (h==G.gruppo_a||h==G.gruppo_b) f=V.dati;
         if (h==G.titolo1||h==lbl_orig||h==lbl_mod||h==lbl_a||h==lbl_b||h==lbl_sugg||h==lbl_tutte) f=G.font_titolo;
-        if (h==X.guida||h==G.stato) f=V.piccolo;
-        if (h==X.nome_server||h==X.info||h==lbl_et||h==lbl_prompt||h==lbl_modello||h==lbl_strato) f=G.font_b;
+        if (h==X.guida||h==G.stato||h==G.info3||h==X.info||h==X.live) f=V.piccolo;
+        if (h==X.nome_server||h==lbl_et||h==lbl_prompt||h==lbl_modello||h==lbl_strato) f=G.font_b;
         for(int j=0;j<N_SLIDER;j++) if(h==X.valore[j]) f=V.numeri;
         if (!lstrcmpiW(cls,WC_LISTVIEWW)) {
             f=V.dati;
@@ -266,7 +331,7 @@ static void ui_grafico(HDC dc, RECT r) {
     for(int j=0;j<2;j++) {
         int x=j*(lato+sp);
         COLORREF c=j?MENTA:INDACO, sf=j?ACQUA:LILLA;
-        tondo(dc,area(x,0,lato,alto),CARTA,BORDO,10);
+        tondo(dc,area(x,0,lato,alto),mescola(CARTA,sf,.47),sf,8);
         int a=(alto-px(3))/2, pad=px(14);
         tondo(dc,area(x+pad,(a-px(21))/2,px(22),px(22)),sf,sf,5);
         scritta(dc,area(x+pad,0,px(22),a),j?L"B":L"A",G.font_b,c,DT_CENTER);
@@ -281,7 +346,7 @@ static void ui_grafico(HDC dc, RECT r) {
         if(X.c && X.dist.ramo[j].n==1) wcscpy(quanti,TR(L"1 ammesso",L"1 kept"));
         else if(X.c) swprintf(quanti,100,TR(L"%d ammessi",L"%d kept"),X.dist.ramo[j].n);
         else wcscpy(quanti,L"—");
-        scritta(dc,area(x+lato/2-px(12),0,lato/2-px(2),a),quanti,lato>px(390)?V.grande:G.font_titolo,c,DT_RIGHT);
+        scritta(dc,area(x+lato/2-px(12),0,lato/2-px(2),a),quanti,G.font_titolo,c,DT_RIGHT);
         RECT pista=area(x+pad,a,lato-2*pad,px(5));
         tondo(dc,pista,BORDO,BORDO,3);
         if(X.c && X.dist.somma>0) {
@@ -335,32 +400,65 @@ static void titolo(int x,int y,int w,int h,const wchar_t *s,HFONT font,COLORREF 
     int i=V.nt++;
     V.testi[i].r=area(x,y,w,h); V.testi[i].s=s; V.testi[i].font=font; V.testi[i].c=c;
 }
+// Una sola riga per la sessione effettiva. Un modello selezionato ma non
+// caricato non deve sembrare attivo, né mostrare il dispositivo di un’altra scheda.
+static void ui_sessione(int w) {
+    int pred=G.pagina==4;
+    int gruppi=G.pagina==2 && ComboBox_GetCurSel(G.tipo_st)==ST_DWARFSTAR;
+    int remoto=(pred || (gruppi && !G.classico)) && x_remoto();
+    V.modello[0]=V.calcolo[0]=0;
+    V.attivo=0;
+    if(remoto){
+        V.attivo=X.collegato && X.voc.n;
+        if(V.attivo)GetWindowTextW(X.nome_server,V.modello,_countof(V.modello));
+        else wcscpy(V.modello,server_attivo()->nome);
+        wcscpy(V.calcolo,V.attivo?L"DwarfStar · SSH":TR(L"Non collegato",L"Disconnected"));
+    }else if(pred && x_locale()){
+        if(X.disp>=SU_CPU && X.voce>=0 && X.voce<X.n_voci){
+            V.attivo=1;
+            wcscpy(V.modello,X.voci[X.voce].nome);
+            wcscpy(V.calcolo,X.disp_testo);
+        }
+    }else if(G.disp_modello>=SU_CPU && G.modello_caricato>=0){
+        V.attivo=1;
+        swprintf(V.modello,_countof(V.modello),L"%hs",CAT[G.modello_caricato].nome);
+        wcscpy(V.calcolo,testo_modello);
+        if(!pred && !gruppi && G.disp_sae>=SU_CPU && G.disp_sae!=G.disp_modello) {
+            wcscat(V.calcolo,L"  ·  SAE ");wcscat(V.calcolo,testo_sae);
+        }
+    }
+    V.area_stato=0;
+    if(*V.modello){
+        HDC dc=GetDC(G.win); SIZE a={0},b={0};
+        HGDIOBJ old=SelectObject(dc,G.font_b);
+        GetTextExtentPoint32W(dc,V.modello,(int)wcslen(V.modello),&a);
+        SelectObject(dc,V.piccolo);
+        GetTextExtentPoint32W(dc,V.calcolo,(int)wcslen(V.calcolo),&b);
+        SelectObject(dc,old);ReleaseDC(G.win,dc);
+        V.area_stato=(int)fmin(.43*w,a.cx+b.cx+px(42));
+    }
+}
 static void ui_sfondo(HDC dc, RECT rc) {
     pieno(dc,rc,TELA);
     pieno(dc,area(0,0,rc.right,px(112)),CARTA);
     pieno(dc,area(0,px(112)-1,rc.right,1),BORDO);
     pieno(dc,area(0,px(56)-1,rc.right,1),BORDO);
-    for(int i=0;i<V.np;i++) tondo(dc,V.pannelli[i],CARTA,BORDO,12);
-    for(int i=0;i<V.nb;i++) tondo(dc,V.bordi[i],CAMPO,RGB(202,210,229),7);
+    for(int i=0;i<V.np;i++) tondo(dc,V.pannelli[i],CARTA,BORDO,10);
+    for(int i=0;i<V.nb;i++) tondo(dc,V.bordi[i],CAMPO,RGB(214,221,233),7);
     for(int i=0;i<V.nt;i++) scritta(dc,V.testi[i].r,V.testi[i].s,V.testi[i].font,V.testi[i].c,0);
-    int y=rc.bottom-px(36);
-    int dx=G.disp_modello==MISTO?px(418):px(221);
-    RECT sae=area(rc.right-px(224),y,px(206),px(29));
-    RECT modello=area(sae.left-dx-px(10),y,dx,px(29));
-    if(G.pagina==4 && !x_remoto()) {
-        // Qui lo SAE non serve: resta solo dove gira il modello.
-        Dispositivo d=x_locale()?X.disp:G.disp_modello;
-        const wchar_t *testo=!x_locale()?testo_modello:d==IN_ATTESA?TR(L"In attesa",L"Idle"):X.disp_testo;
-        dx=d==MISTO?px(418):px(221);
-        disegna_dispositivo(dc,area(rc.right-px(18)-dx,y,dx,px(29)),TR(L"Modello",L"Model"),testo,d);
-        return;
-    }
-    if((G.pagina==4 || (G.pagina==2 && !G.classico)) && x_remoto()) {
-        scritta(dc,area(modello.left,y,sae.right-modello.left,px(29)),L"DwarfStar   /   SSH",G.font_b,SECONDARIO,DT_RIGHT);
-        return;
-    }
-    disegna_dispositivo(dc,modello,TR(L"Modello",L"Model"),testo_modello,G.disp_modello);
-    disegna_dispositivo(dc,sae,L"SAE",testo_sae,G.disp_sae);
+    int h=px(37),y=rc.bottom-h;
+    pieno(dc,area(0,y,rc.right,h),CARTA);
+    pieno(dc,area(0,y,rc.right,1),BORDO);
+    if(!V.area_stato)return;
+    SIZE b={0};SelectObject(dc,V.piccolo);
+    GetTextExtentPoint32W(dc,V.calcolo,(int)wcslen(V.calcolo),&b);
+    int dx=rc.right-px(18),sx=dx-V.area_stato;
+    int meta=(int)fmin(b.cx+px(1),V.area_stato-px(96));
+    COLORREF c=V.attivo?MENTA:SECONDARIO;
+    tondo(dc,area(sx+px(2),y+(h-px(8))/2,px(8),px(8)),c,c,4);
+    scritta(dc,area(sx+px(18),y,V.area_stato-meta-px(38),h),V.modello,G.font_b,INCHIOSTRO,0);
+    pieno(dc,area(dx-meta-px(10),y+(h-px(15))/2,1,px(15)),BORDO);
+    scritta(dc,area(dx-meta,y,meta,h),V.calcolo,V.piccolo,SECONDARIO,DT_RIGHT);
 }
 
 static void campo(HWND h,int x,int y,int w,int a) {
@@ -403,7 +501,7 @@ static void ui_token(int l,int t,int w,int h) {
     int pad=px(16), gap=px(14), sx=(int)fmax(px(407),w*.355), a=sx-2*pad;
     int dx=l+sx+gap, larg=w-sx-gap, b=larg-2*pad;
     int piccolo=h<px(542), alto=px(34);
-    int basso=piccolo?px(144):px(161), fine=t+h-basso-gap;
+    int basso=px(X.mostra_rami ? (piccolo?144:161) : (piccolo?100:114)), fine=t+h-basso-gap;
     pannello(l,t,sx,fine-t); pannello(l,fine+gap,sx,basso); pannello(dx,t,larg,h);
     int x=l+pad, y=t+px(piccolo?6:14);
     titolo(x,y,a-px(225),alto,L"Input",V.grande,INCHIOSTRO);
@@ -425,11 +523,12 @@ static void ui_token(int l,int t,int w,int h) {
     campo(X.risposta,x,y,a,resto-hh);
     metti(X.guida,x,azioni-note,a,note);
     y=azioni;
-    int d=(a-px(8))/2;
-    metti(X.passo,x,y,d,alto);
+    int prof=(int)fmin(px(155),a/3), d=(a-prof-2*px(8))/2;
+    metti(X.profilo,x,y,prof,px(120));
+    metti(X.passo,x+prof+px(8),y,d,alto);
     int stop=X.altri||X.batch||(X.busy&&x_remoto());
     ui_visibile(X.auto_bt,!stop); ui_visibile(X.stop,stop);
-    metti(stop?X.stop:X.auto_bt,x+d+px(8),y,d,alto);
+    metti(stop?X.stop:X.auto_bt,x+a-d,y,d,alto);
     metti(X.input,x,fine-px(piccolo?36:43),a,alto);
     y=fine+gap+px(5);
     titolo(x,y,a-px(192),px(30),X.mostra_rami?TR(L"Rami",L"Branches"):TR(L"Campionamento",L"Sampling"),G.font_titolo,INCHIOSTRO);
@@ -440,12 +539,12 @@ static void ui_token(int l,int t,int w,int h) {
     ui_visibile(X.ripristina,!X.mostra_rami);
     ui_visibile(X.albero,X.mostra_rami);
     metti(X.albero,x,y+px(35),a,t+h-y-px(42));
-    y+=px(33);
-    int c=(a-px(20))/3, riga=(t+h-y-px(4))/2;
+    y+=px(piccolo?35:41);
+    int c=(a-px(20))/N_SLIDER, riga=t+h-y-px(6);
     const wchar_t *nomi[]={c<px(172)?L"Temp.":TR(L"Temperatura",L"Temperature"),
-                          L"Min-P A",L"Min-P B",L"Top-K",L"Top-P"};
+                          L"Min-P A",L"Min-P B"};
     for(int i=0;i<N_SLIDER;i++) {
-        int xx=x+(i%3)*(c+px(10)), yy=y+(i/3)*riga;
+        int xx=x+i*(c+px(10)), yy=y;
         ui_visibile(X.valore[i],!X.mostra_rami); ui_visibile(X.slider[i],!X.mostra_rami);
         if(X.mostra_rami) continue;
         int num=(int)fmin(px(73),c-px(59)), altezza=px(piccolo?24:26);
@@ -454,8 +553,6 @@ static void ui_token(int l,int t,int w,int h) {
         campo(X.valore[i],xx+c-num,yy,num,altezza);
         metti(X.slider[i],xx,yy+altezza,c,riga-altezza);
     }
-    ui_visibile(X.profilo,!X.mostra_rami);
-    metti(X.profilo,x+2*(c+px(10)),y+riga+px(5),c,px(120));
 
     x=dx+pad; y=t+px(piccolo?6:14);
     titolo(x,y,b-px(410),alto,TR(L"Prossimo token",L"Next token"),V.grande,INCHIOSTRO);
@@ -558,6 +655,46 @@ static void ui_impostazioni(void) {
         SendMessageW(G.win,WM_COMMAND,ID_LINGUA,0);
 }
 
+// Posizioni identiche per modello e azione in tutte le schede.
+// A destra restano solo i comandi applicabili allo strumento corrente.
+static int ui_barra_modello(int l,int r,int y,int rh) {
+    int w=r-l, pred=G.pagina==4;
+    int fascia=G.pagina==2 && ComboBox_GetCurSel(G.tipo_st)==ST_DWARFSTAR;
+    int fonti=pred || (fascia && !G.classico);
+    int remoto=fonti && x_remoto(), strati=!pred && !fascia;
+    int mx=l+px(78), mw=(int)fmin(px(630),fmin(w*.39,w-px(778)));
+    int ax=mx+mw+px(10),aw=px(166);
+    metti(lbl_modello,l,y,px(74),rh);
+    ui_visibile(G.cb_modello,!pred && !remoto);
+    ui_visibile(G.bt_modello,!pred && !remoto);
+    ui_visibile(X.file,pred && !remoto);
+    ui_visibile(X.vai,pred);
+    ui_visibile(X.nome_server,remoto);
+    ui_visibile(X.host,remoto);
+    if(remoto){
+        metti(X.nome_server,mx,y,mw,rh);
+        metti(X.host,r-px(488),y,px(208),rh);
+    }else metti(pred?X.file:G.cb_modello,mx,y,mw,px(420));
+    if(pred || !remoto)metti(pred?X.vai:G.bt_modello,ax,y,aw,rh);
+    for(int i=0;i<2;i++)ui_visibile(X.sorgenti[i],fonti);
+    if(fonti){
+        metti(X.sorgenti[0],r-px(252),y,px(113),rh);
+        metti(X.sorgenti[1],r-px(133),y,px(133),rh);
+    }
+    ui_visibile(lbl_strato,strati);ui_visibile(G.cb_strato,strati);
+    ui_visibile(G.bt_tutti,strati && !G.scaricando);
+    int annulla=G.scaricando && (!pred || x_azione()!=ANNULLA);
+    ui_visibile(G.bt_annulla,annulla);
+    if(strati){
+        int sw=(int)fmin(px(336),r-ax-aw-px(286));
+        int sx=r-px(201)-sw;
+        metti(lbl_strato,sx-px(57),y,px(54),rh);
+        metti(G.cb_strato,sx,y,sw,px(450));
+        metti(G.scaricando?G.bt_annulla:G.bt_tutti,r-px(191),y,px(191),rh);
+    }
+    // Se il download prosegue su una scheda senza strati, affianca Annulla alla barra di avanzamento.
+    return annulla && !strati;
+}
 static void disponi(void) {
     if(!V.pronto || V.impagina || IsIconic(G.win)) return;
     double scala=G.S;
@@ -567,59 +704,21 @@ static void disponi(void) {
     if(W<=0 || H<=0) return;
     V.np=V.nb=V.nt=0;
     int m=px(18), l=m,w=W-2*m, r=W-m, pad=px(16), gap=px(14), rh=px(34);
-    int t=px(126), b=H-px(43), h=b-t;
+    int t=px(126), b=H-px(49), h=b-t;
     int x=l, y=px(67);
     int right=r-rh;
     metti(G.tab,0,0,right-px(6),px(56));
     metti(G.impostazioni,right,px(11),rh,rh);
-    int pred=G.pagina==4;
-    int resto=w-px(649), wm=(int)(resto*.55), ws=resto-wm;
-    // Lo steering ha la sua fascia di strati: lì il menu dello strato (quello dello SAE) confonde.
-    int senza=G.pagina==2 && SendMessageW(G.tipo_st,CB_GETCURSEL,0,0)==ST_DWARFSTAR;
-    int fonti=senza && !G.classico, pod=fonti && x_remoto(), xs=r-px(240);   // le due sorgenti, come in Token Explorer
-    if(senza) wm=w-px(250)-(fonti?px(254):0)-(G.scaricando?px(134):0);
-    metti(lbl_modello,x,y,px(74),rh); x+=px(76);
-    metti(G.cb_modello,x,y,wm,px(350)); x+=wm+px(9);
-    metti(G.bt_modello,x,y,px(165),rh); x+=px(185);
-    metti(lbl_strato,x,y,px(53),rh); x+=px(55);
-    metti(G.cb_strato,x,y,ws,px(450)); x+=ws+px(9);
-    metti(G.bt_tutti,x,y,px(191),rh); x+=px(200);
-    metti(G.bt_annulla,x,y,r-x,rh);
-    if(senza) metti(G.bt_annulla,(fonti?xs-px(12):r)-px(122),y,px(122),rh);
-    ui_visibile(lbl_strato,!pred&&!senza); ui_visibile(G.cb_strato,!pred&&!senza);
-    ui_visibile(G.bt_tutti,!pred&&!senza); ui_visibile(G.bt_annulla,!pred&&!pod&&(!senza||G.scaricando));
-    int server=pred && x_remoto();
-    ui_visibile(G.cb_modello,!pred&&!pod); ui_visibile(G.bt_modello,!pred&&!pod);
-    if(G.pagina==2) {
-        for(int i=0;i<2;i++) ui_visibile(X.sorgenti[i],fonti);
-        ui_visibile(X.nome_server,pod); ui_visibile(X.host,pod);
-        if(fonti) { metti(X.sorgenti[0],xs,y,px(104),rh); metti(X.sorgenti[1],xs+px(110),y,px(130),rh); }
-        if(pod) {
-            metti(X.nome_server,l+px(78),y,xs-l-px(310),rh);
-            metti(X.host,xs-px(220),y,px(208),rh);
-        }
-    }
-    if(G.pagina==4) {
-        ui_visibile(X.nome_server,server);
-        ui_visibile(X.file,!server); ui_visibile(X.host,server);
-        // Da destra: il tasto, le due sorgenti, e il modello su tutto lo spazio che resta.
-        int origine=r-px(132+12+130+6+104);
-        if(server) {
-            metti(X.nome_server,l+px(78),y,origine-l-px(310),rh);
-            metti(X.host,origine-px(220),y,px(208),rh);
-        } else metti(X.file,l+px(76),y,origine-px(12)-l-px(76),px(420));
-        metti(X.sorgenti[0],origine,y,px(104),rh);
-        metti(X.sorgenti[1],origine+px(110),y,px(130),rh);
-        metti(X.vai,r-px(132),y,px(132),rh);
-    }
-    int statoW=w-px(G.disp_modello==MISTO?650:450);
-    int dl=G.scaricando?px(154):0;
-
-    metti(G.ferma,l,H-px(38),px(94),px(31));
+    int annulla_in_basso=ui_barra_modello(l,r,y,rh);
+    ui_sessione(w);
+    int statoW=w-(V.area_stato?V.area_stato+px(18):0);
+    int dl=G.scaricando?px(annulla_in_basso?270:154):0;
+    metti(G.ferma,l,H-px(33),px(94),px(30));
     int off=(GetWindowLongW(G.ferma,GWL_STYLE)&WS_VISIBLE)?px(105):0;
-    metti(G.barra,l+off,H-px(26),px(140),px(10));
-    metti(G.stato,l+dl+off,H-px(38),statoW-dl-off,px(31));
-    metti(G.carica,l,H-px(35),statoW,px(26));
+    metti(G.barra,l+off,H-px(23),px(140),px(10));
+    if(annulla_in_basso)metti(G.bt_annulla,l+off+px(150),H-px(33),px(108),px(30));
+    metti(G.stato,l+dl+off,H-px(33),statoW-dl-off,px(30));
+    metti(G.carica,l+dl+off,H-px(31),statoW-dl-off,px(26));
     int wg=(w-gap)/2,xr=l+wg+gap;
     if(G.pagina==0) {
         int alto=(int)fmin(px(236),h*.36);
@@ -647,7 +746,8 @@ static void disponi(void) {
         for(int j=0;j<2;j++) {
             x=j?xr:l;
             pannello(x,t,wg,alto);
-            metti(j?lbl_b:lbl_a,x+pad,t+px(10),wg-2*pad,px(27));
+            metti(j?lbl_b:lbl_a,x+pad,t+px(10),wg-2*pad-px(160),px(27));
+            titolo(x+wg-pad-px(156),t+px(10),px(156),px(27),TR(L"Una frase per riga",L"One prompt per line"),V.piccolo,SECONDARIO);
             campo(j?G.gruppo_b:G.gruppo_a,x+pad,t+px(43),wg-2*pad,alto-px(58));
         }
         y=t+alto+gap;
