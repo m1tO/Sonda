@@ -11,7 +11,7 @@ built-in corpus, a sample of web text, or your own text files. A small local mod
 name for a feature from its examples; for one layer of each Qwen3.5 model, the names already written by
 [Neuronpedia](https://www.neuronpedia.org/qwen-scope) are downloaded and shown, marked [NP]. It is written in C on top of llama.cpp and
 uses the [Qwen-Scope](https://huggingface.co/Qwen) SAEs. Everything runs locally, on the CPU or on a
-compatible NVIDIA GPU, unless you connect Token Explorer to your own server. The interface is in English or Italian (it follows the Windows
+compatible NVIDIA GPU, unless you select DwarfStar for Token Explorer or Directional steering. The interface is in English or Italian (it follows the Windows
 language; *Settings* at the top right switches it and sets the zoom).
 
 **[Download Sonda-installa.exe](https://github.com/m1tO/Sonda/releases/latest/download/Sonda-installa.exe)**
@@ -28,9 +28,21 @@ and press *Analyze*. Click a token to see everything that fires on it. Then in *
 with the prompt «Today at the fish market I saw». Feature numbers only mean something for one model, layer
 and SAE: feature 1790 of layer 14 has nothing to do with feature 1790 of layer 15.
 
+### Remote servers
+
+Open **Settings → Remote servers**. Choose **New**, enter a profile name and an SSH host or alias.
+Set the port, user and private key path if OpenSSH defaults do not apply. The Linux server needs the
+[sonda-ds4 helper](c/ds4/LEGGIMI.md) and a compatible GGUF model. Set the directory and model paths,
+then choose **Test connection**. Verify the host fingerprint before accepting it. **Save and use** selects
+the profile in both tools. Choose **DwarfStar** in Token Explorer or in Directional steering with paired
+prompts. The latter requires a patched Mistral 5 server on a single GPU and has been tested with a simulator.
+
+Up to 16 profiles are stored in `%LOCALAPPDATA%\Sonda\server-ssh.ini`. Only the key path is stored.
+Use ssh-agent for encrypted keys. Remote inference sends your prompts and any comparison groups to the selected server.
+
 ### Token Explorer
 
-*New in the source code; the 2.0.1 installer does not include it yet, so [build it](c/LEGGIMI.md#compilare) to try it.*
+Version 2.1 includes Token Explorer and Directional steering in the Windows installer.
 
 Write a text and see the probability of every possible next token, over the whole vocabulary. Two sampling
 profiles, A and B, share temperature, Top-K and Top-P and have their own Min-P: coloured **Cutoff A** and
@@ -50,7 +62,7 @@ MIT license; see [Licenza](#licenza) for the licenses of the models, SAEs and da
 
 ## Italiano
 
-**Sonda 2.0** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 e Qwen3.5 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia da **Impostazioni**, in alto a destra, dove trovi anche lo zoom. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile. Solo Token Explorer può usare, se vuoi, un modello su un tuo server.
+**Sonda 2.1** è un'applicazione per Windows x64 che permette di esplorare come i modelli Qwen3 e Qwen3.5 elaborano un testo. L'interfaccia è in italiano o in inglese: segue la lingua di Windows e si cambia da **Impostazioni**, in alto a destra, dove trovi anche lo zoom. È scritta in C e usa llama.cpp e gli sparse autoencoder (SAE) di Qwen-Scope. L'analisi avviene sul PC, con la CPU o con una GPU NVIDIA compatibile. Token Explorer e Directional steering possono usare un modello sul tuo server Linux via SSH.
 
 Come funziona e cosa ci ho trovato: [Sonda, un giocattolo per curiosare dentro un LLM](https://mithole.com/blog/sonda-un-giocattolo-per-curiosare-dentro-un-llm), sul mio blog.
 
@@ -71,9 +83,21 @@ Modelli e SAE si scaricano dalla app quando li scegli: il Qwen3-1.7B pesa 3,4 GB
 
 Gli esempi aiutano a formulare ipotesi sul significato delle feature. I numeri delle feature valgono per la combinazione di modello, strato e SAE scelta.
 
+## Server remoti
+
+Apri **Impostazioni → Server remoti** e premi **Nuovo**. Inserisci un nome e un host o alias SSH.
+Puoi lasciare vuoti porta, utente e chiave per usare le impostazioni di OpenSSH.
+Sul server Linux servono [sonda-ds4 e un modello GGUF compatibile](c/ds4/LEGGIMI.md).
+Indica cartella e modello, premi **Prova connessione** e verifica l’impronta al primo accesso.
+Con **Salva e usa** selezioni il profilo per entrambe le schede. Scegli poi **DwarfStar**.
+
+Sonda conserva fino a 16 profili sul PC in `%LOCALAPPDATA%\Sonda\server-ssh.ini`. Della chiave salva
+solo il percorso. Per chiavi con passphrase usa ssh-agent. Con DwarfStar invii al server il prompt e gli eventuali gruppi di confronto.
+Lo steering remoto richiede Mistral 5 con la patch su una GPU singola. La verifica del protocollo è stata eseguita sul simulatore.
+
 ## Token Explorer
 
-*È nei sorgenti ma non ancora nell'installer 2.0.1: per provarla va [compilata](c/LEGGIMI.md#compilare).*
+Dalla versione 2.1 trovi Token Explorer e Directional steering anche nell’installer.
 
 Scrivi un testo e vedi la probabilità di ogni possibile token successivo, su tutto il vocabolario. I due profili di campionamento A e B hanno in comune temperatura, Top-K e Top-P e ciascuno il proprio Min-P: le righe colorate **Cutoff A** e **Cutoff B** mostrano dove si ferma ognuno. I valori si scrivono a mano o si regolano coi cursori. Puoi scegliere tu un token, annullarlo, oppure generare fino a 8 continuazioni per profilo e confrontarle.
 
@@ -85,7 +109,7 @@ In alto scegli dove gira il modello:
 ## Le altre schede
 
 - **Confronta** mostra quali feature distinguono due gruppi di frasi.
-- **Steering** affianca il testo generato dal modello originale a quello generato modificando le attivazioni: aggiungendo la direzione di una feature, oppure **spegnendo** una feature solo dove si accende.
+- **Directional steering** confronta due risposte. Con gruppi A−B della stessa lunghezza puoi attenuare una direzione su più strati. In locale puoi anche aggiungere una feature SAE. La modalità precedente resta disponibile con `--classico`.
 - **Esplora feature** cerca esempi nelle 544 frasi incluse, in un campione dal web o nei file di testo importati sul PC.
   **Proponi un nome** fa leggere gli esempi a un piccolo modello locale (Qwen3-4B-Instruct, 2,5 GB) che propone un nome per la feature: lo controlli e lo salvi tu.
 - **Qwen3.5 (2B, 9B, 27B)**: per uno strato di ciascuno ci sono già i nomi di quasi tutte le feature, scritti da [Neuronpedia](https://www.neuronpedia.org/qwen-scope). Sonda li scarica e li mostra con davanti **[NP]**; nel menu quello strato è segnato «con i nomi».

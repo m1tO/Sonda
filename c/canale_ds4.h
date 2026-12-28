@@ -48,10 +48,7 @@ static int ds_invia(CanaleDS4 *d, const void *p, DWORD n) {
     return 1;
 }
 
-static int ds_alias_valido(const wchar_t *alias) {
-    return *alias && *alias != L'-' && wcslen(alias) <= 80 &&
-        wcsspn(alias, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == wcslen(alias);
-}
+#include "server_ssh.h"
 
 static int ds_processo(CanaleDS4 *d, const wchar_t *exe, wchar_t *cmd) {
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
@@ -84,15 +81,49 @@ static int ds_dizionario(CanaleDS4 *d, unsigned char **diz, uint32_t *len) {
     return d->logit && *diz && ds_leggi(d, *diz, h[2]);
 }
 
-static int ds_apri(CanaleDS4 *d, const wchar_t *alias, unsigned char **diz, uint32_t *len) {
-    if (!ds_alias_valido(alias)) return 0;
-    wchar_t cmd[1024], exe[MAX_PATH];
-    if (!GetSystemDirectoryW(exe, MAX_PATH - 40)) return 0;
-    wcscat(exe, L"\\OpenSSH\\ssh.exe");
-    swprintf(cmd, 1024, L"ssh.exe -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
-        L"-o ConnectTimeout=12 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "
-        L"-o ClearAllForwardings=yes %ls \"cd ~/ds4 && exec ./sonda-ds4 ./ds4flash.gguf\"", alias);
+static int ds_apri(CanaleDS4 *d, const ServerSSH *server, unsigned char **diz, uint32_t *len) {
+    if (!ssh_valido(server)) return 0;
+#ifdef DS_SIMULATORE   // solo per le prove: il simulatore in WSL al posto del Pod
+    wchar_t finto[1024], wsl[MAX_PATH];
+    GetSystemDirectoryW(wsl, MAX_PATH-16); wcscat(wsl, L"\\wsl.exe");
+    swprintf(finto, 1024, L"wsl.exe -d Ubuntu-24.04 --exec %ls prova", _wgetenv(L"SONDA_SIMULATORE"));
+    return ds_processo(d, wsl, finto) && ds_dizionario(d, diz, len);
+#endif
+    wchar_t cmd[SSH_CMD], exe[MAX_PATH];
+    if (!ssh_comando(server,0,exe,cmd)) return 0;
     return ds_processo(d, exe, cmd) && ds_dizionario(d, diz, len);
+}
+
+// Richieste dello steering (modalità da 3 a 6). Un programma di prima chiude il canale alla prima.
+static int ds_chiedi(CanaleDS4 *d, uint32_t a, uint32_t b, uint32_t modo) {
+    uint32_t q[] = {a, b, 0, modo};
+    return ds_invia(d, q, sizeof q);
+}
+static int ds_misure(CanaleDS4 *d, int *strati, int *larghezza) {
+    int32_t r[2];
+    if (!ds_chiedi(d, 0, 0, 3) || !ds_leggi(d, r, sizeof r) || r[0] < 0 || r[0] > 512 || r[1] < 1 || r[1] > 65536) return 0;
+    *strati = r[0]; *larghezza = r[1];
+    return 1;
+}
+// Il residuale dell'ultimo token prima della risposta, strato per strato. 0 = testo troppo lungo, -1 = canale rotto.
+static int ds_attivazioni(CanaleDS4 *d, const char *testo, float *righe, size_t n) {
+    uint32_t k = (uint32_t)strlen(testo);
+    int32_t esito;
+    if (!k || k > 131072) return 0;
+    if (!ds_chiedi(d, k, 0, 4) || !ds_invia(d, testo, k) || !ds_leggi(d, &esito, 4) || esito < 0) return -1;
+    if (!esito) return 0;
+    return ds_leggi(d, righe, (DWORD)(n * sizeof(float))) ? 1 : -1;
+}
+static int ds_direzioni(CanaleDS4 *d, const float *dirs, int strati, int larghezza) {
+    int32_t esito;
+    return ds_chiedi(d, strati, larghezza, 5) && ds_invia(d, dirs, (DWORD)((size_t)strati * larghezza * sizeof(float))) &&
+        ds_leggi(d, &esito, 4) && !esito;
+}
+// da_capo: dimentica il testo letto finora, così il prossimo prompt si rilegge tutto con la forza nuova.
+static int ds_forza(CanaleDS4 *d, float forza, int da_capo) {
+    uint32_t bit; int32_t esito;
+    memcpy(&bit, &forza, 4);
+    return ds_chiedi(d, bit, da_capo, 6) && ds_leggi(d, &esito, 4) && !esito;
 }
 
 static const float *ds_prevedi(CanaleDS4 *d, const char *testo, const char *risposta, int modo,

@@ -1,7 +1,7 @@
 // Il "motore": llama.cpp visto dalla finestra. Tre cose sole:
 //  1. leggere il vettore di ogni token all'uscita di uno strato (resid_post)
 //  2. generare testo
-//  3. generare con uno "steering" (un vettore sommato all'uscita di uno strato)
+//  3. generare con uno "steering" (una modifica delle attivazioni di uno strato)
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -46,10 +46,34 @@ int motore_genera(Motore *m, const char *prompt, int strato, const float *vettor
                   int max_nuovi, float temperatura, uint32_t seme, float penalita,
                   MotorePezzo su_pezzo, void *ud, volatile int *stop);
 
+// Qwen3 post-addestrato: turno utente e apertura assistente con enable_thinking=false.
+int motore_tokenizza_qwen3(Motore *m, const char *testo, int32_t *tok, int max);
+int motore_genera_qwen3(Motore *m, const char *prompt, int strato, const float *vettore,
+                         int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                         MotorePezzo su_pezzo, void *ud, volatile int *stop);
+
 // Modifica dei vettori all'uscita di `strato` durante le prossime generazioni (fn = NULL: nessuna).
 // fn riceve n_tok vettori consecutivi da n_embd numeri e puo' cambiarli; pos0 = posizione del primo.
 typedef void (*MotoreModifica)(float *h, int n_tok, int n_embd, int pos0, void *ud);
 void motore_modifica(Motore *m, int strato, MotoreModifica fn, void *ud);
+
+// Per una sola generazione. dir è unitaria, rimane valida fino al ritorno di motore_genera.
+// L'intero prompt usa la forza iniziale. Dopo durata token l'intervento si disattiva.
+// SOMMA usa l'ampiezza assoluta, PROIEZIONE la frazione della componente da togliere.
+typedef enum { MOTORE_SOMMA, MOTORE_PROIEZIONE } MotoreOperazione;
+void motore_direzione(Motore *m, int strato, const float *dir, MotoreOperazione op, float forza, int durata);
+
+// Steering di DwarfStar (github.com/antirez/ds4): a ogni strato da `da` ad `a`, h -= forza * (h·d) d, con
+// la direzione di quello strato (dirs = n_strati x n_embd, righe unitarie; una riga di zeri salta lo strato).
+// Prompt e inizio della risposta a forza piena, poi a zero in `durata` token; durata 0 = forza costante.
+void motore_dwarfstar(Motore *m, int da, int a, const float *dirs, float forza, int durata);
+
+// Somma in `somme` (n_strati x n_embd) il vettore dell'ultimo token, all'uscita degli strati da..a.
+int motore_leggi_fascia(Motore *m, const int32_t *tok, int n_tok, int da, int a, double *somme);
+
+// Come --inject di DwarfStar: le prossime generazioni cominciano la risposta con questo testo, letto
+// insieme al prompt. Il testo deve restare valido; NULL per toglierlo.
+void motore_inizio(Motore *m, const char *testo);
 
 // Domanda a un modello "istruito" (col suo formato di conversazione), risposta senza caso
 // (temperatura 0) in out. Restituisce i token prodotti, -1 se il modello non ha un formato.

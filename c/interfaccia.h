@@ -48,6 +48,20 @@ static void ui_voce(const DRAWITEMSTRUCT *d) {
     BitBlt(d->hDC,d->rcItem.left,d->rcItem.top,r.right,r.bottom,dc,0,0,SRCCOPY);
     SelectObject(dc,prima); DeleteObject(b); DeleteDC(dc);
 }
+// Tasti con la sola icona: la scritta resta come nome del tasto e come suggerimento al passaggio del mouse.
+static const wchar_t *ui_icona(HWND h) {
+    if(h==G.impostazioni) return L"\xE713";                                  // ingranaggio
+    if(h==G.pulisci_st || h==X.reset || h==X.pulisci) return L"\xE74D";       // cestino
+    return NULL;
+}
+static void ui_suggerimento(HWND h) {
+    static HWND tip;
+    if(!tip) tip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+        CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,G.win,NULL,GetModuleHandleW(NULL),NULL);
+    wchar_t s[80]; GetWindowTextW(h,s,80);
+    TOOLINFOW t={.cbSize=TTTOOLINFOW_V2_SIZE,.uFlags=TTF_IDISHWND|TTF_SUBCLASS,.hwnd=G.win,.uId=(UINT_PTR)h,.lpszText=s};
+    SendMessageW(tip,TTM_ADDTOOLW,0,(LPARAM)&t);
+}
 static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     wchar_t s[320]={0}; GetWindowTextW(h,s,320);
     if(h==G.cb_modello && !s[0]) wcscpy(s,TR(L"Scegli un modello…",L"Choose a model…"));
@@ -62,7 +76,7 @@ static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     COLORREF testo=prim?CARTA:altro||scelto?INDACO:INCHIOSTRO;
     COLORREF bordo=prim?INDACO:altro||scelto?RGB(204,198,248):RGB(199,207,225);
     if(h==X.genera[1] || h==X.cutoff[1]) { sf=ACQUA; testo=MENTA; bordo=RGB(191,231,220); }
-    if(h==X.reset || h==X.indietro || h==X.pulisci || h==X.input || h==X.ripristina) {
+    if(h==X.indietro || h==X.input || h==X.ripristina) {
         sf=bordo=CARTA; testo=SECONDARIO;
         if(!on) { sf=TELA; testo=RGB(154,160,180); }
     }
@@ -73,6 +87,8 @@ static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     pieno(dc,r,CARTA);
     tondo(dc,r,sf,focus?INDACO:bordo,7);
     if (focus) { RECT a=r; InflateRect(&a,-px(3),-px(3)); tondo(dc,a,sf,prim?CARTA:RGB(155,146,238),5); }
+    const wchar_t *icona=ui_icona(h);
+    if (icona) { scritta(dc,r,icona,V.icone,on?(hover?INDACO:SECONDARIO):RGB(178,185,203),DT_CENTER); return; }
     int cy=r.bottom/2;
     if (combo) {
         int x=r.right-px(16);
@@ -88,7 +104,7 @@ static void ui_pulsante(HDC dc, HWND h, RECT r, int combo) {
     }
     InflateRect(&r,-px(combo && h!=X.profilo?10:6),0);
     if(h==X.file && X.voce>=0 && X.voce<X.n_voci) r.right-=ui_peso(dc,r,&X.voci[X.voce],on);
-    int piccolo=h==X.reset||h==X.indietro||h==X.pulisci||h==X.ripristina;
+    int piccolo=h==X.indietro||h==X.ripristina;
     scritta(dc,r,s,h==X.file?G.font_b:combo?G.font:piccolo?V.piccolo:G.font_b,testo,combo||radio||h==X.input?0:DT_CENTER);
 }
 static void ui_cursore(HDC dc, HWND h, RECT r) {
@@ -181,7 +197,7 @@ static void ui_crea(void) {
     for(int i=0;i<G.n_ctl;i++) {
         HWND h=G.ctl[i].h; wchar_t cls[64]; GetClassNameW(h,cls,64);
         if (h!=V.grafico && !lstrcmpiW(cls,L"Static")) SetWindowSubclass(h,ui_controllo,ETICHETTA,0);
-        if (!lstrcmpiW(cls,L"Button")) SetWindowSubclass(h,ui_controllo,PULSANTE,0);
+        if (!lstrcmpiW(cls,L"Button")) { SetWindowSubclass(h,ui_controllo,PULSANTE,0); if(ui_icona(h)) ui_suggerimento(h); }
         if (!lstrcmpiW(cls,L"ComboBox")) {
             SetWindowSubclass(h,ui_controllo,MENU,0);
             if(h==X.file || h==G.cb_modello || h==G.cb_strato || h==G.cb_corpus)
@@ -203,12 +219,14 @@ static HFONT ui_font(double mis,int gr,const wchar_t *nome) {
     return CreateFontW(-px(mis),0,0,0,gr,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,nome);
 }
 static void crea_font(void) {
-    HFONT vecchi[]={G.font,G.font_b,G.font_mono,G.font_mono_b,G.font_titolo,V.marchio,V.piccolo,V.grande,V.dati,V.numeri};
+    HFONT vecchi[]={G.font,G.font_b,G.font_mono,G.font_mono_b,G.font_titolo,V.marchio,V.piccolo,V.grande,V.dati,V.numeri,V.icone};
     G.font=ui_font(16,400,L"Segoe UI"); G.font_b=ui_font(16,600,L"Segoe UI");
     G.font_titolo=ui_font(18,600,L"Segoe UI");
     G.font_mono=ui_font(18,400,L"Consolas"); G.font_mono_b=ui_font(18,700,L"Consolas");
     V.marchio=ui_font(26,700,L"Segoe UI"); V.piccolo=ui_font(15,400,L"Segoe UI");
     V.numeri=ui_font(14,400,L"Segoe UI");
+    // Senza ClearType: sulle icone lascerebbe un bordino colorato.
+    V.icone=CreateFontW(-px(17),0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe MDL2 Assets");
     V.grande=ui_font(21,600,L"Segoe UI"); V.dati=ui_font(17,400,L"Segoe UI");
     HIMAGELIST vecchia=V.righe;
     V.righe=ImageList_Create(1,px(32),ILC_COLOR32,1,1);
@@ -337,7 +355,7 @@ static void ui_sfondo(HDC dc, RECT rc) {
         disegna_dispositivo(dc,area(rc.right-px(18)-dx,y,dx,px(29)),TR(L"Modello",L"Model"),testo,d);
         return;
     }
-    if(G.pagina==4 && x_remoto()) {
+    if((G.pagina==4 || (G.pagina==2 && !G.classico)) && x_remoto()) {
         scritta(dc,area(modello.left,y,sae.right-modello.left,px(29)),L"DwarfStar   /   SSH",G.font_b,SECONDARIO,DT_RIGHT);
         return;
     }
@@ -395,23 +413,23 @@ static void ui_token(int l,int t,int w,int h) {
     int note=px(piccolo?23:32), resto=azioni-y-2*spazio-note-px(5);
     int hh=resto*45/100;
     int chat=ComboBox_GetCurSel(X.modo)>0;
-    titolo(x,y,a-px(116),spazio,chat?TR(L"Domanda dell’utente",L"User prompt"):TR(L"Testo da completare",L"Text to complete"),G.font_b,INCHIOSTRO);
-    metti(X.reset,x+a-px(112),y,px(112),spazio);
+    titolo(x,y,a-spazio-px(4),spazio,chat?TR(L"Domanda dell’utente",L"User prompt"):TR(L"Testo da completare",L"Text to complete"),G.font_b,INCHIOSTRO);
+    metti(X.reset,x+a-spazio+px(1),y,spazio-px(2),spazio-px(3));
     y+=spazio;
     campo(X.prompt,x,y,a,hh);
     y+=hh+px(5);
-    titolo(x,y,a-px(119),spazio,chat?TR(L"Risposta dell’assistente",L"Assistant reply so far"):TR(L"Seguito del testo",L"Continuation so far"),G.font_b,INCHIOSTRO);
-    metti(X.indietro,x+a-px(116),y,px(116),spazio);
+    titolo(x,y,a-px(123)-spazio,spazio,chat?TR(L"Risposta dell’assistente",L"Assistant reply so far"):TR(L"Seguito del testo",L"Continuation so far"),G.font_b,INCHIOSTRO);
+    metti(X.indietro,x+a-px(120)-spazio,y,px(116),spazio);
+    metti(X.pulisci,x+a-spazio+px(1),y,spazio-px(2),spazio-px(3));
     y+=spazio;
     campo(X.risposta,x,y,a,resto-hh);
     metti(X.guida,x,azioni-note,a,note);
     y=azioni;
-    int d=(int)fmin(px(130),(a-px(147))/2);
+    int d=(a-px(8))/2;
     metti(X.passo,x,y,d,alto);
     int stop=X.altri||X.batch||(X.busy&&x_remoto());
     ui_visibile(X.auto_bt,!stop); ui_visibile(X.stop,stop);
     metti(stop?X.stop:X.auto_bt,x+d+px(8),y,d,alto);
-    metti(X.pulisci,x+a-px(135),y,px(135),alto);
     metti(X.input,x,fine-px(piccolo?36:43),a,alto);
     y=fine+gap+px(5);
     titolo(x,y,a-px(192),px(30),X.mostra_rami?TR(L"Rami",L"Branches"):TR(L"Campionamento",L"Sampling"),G.font_titolo,INCHIOSTRO);
@@ -512,6 +530,9 @@ static void ui_impostazioni(void) {
     if(!m) return;
     int z=(int)round(100*G.S/V.dpi);
     int maxzoom=(int)floor(100*fmin(V.larg/1216.,V.alt/638.)/V.dpi);
+    AppendMenuW(m,MF_STRING|((G.occupato||X.busy||X.batch||X.altri)?MF_GRAYED:0),
+                SSH_DIALOG,TR(L"Server remoti…",L"Remote servers…"));
+    AppendMenuW(m,MF_SEPARATOR,0,NULL);
     wchar_t titolo[80];
     swprintf(titolo,80,L"Zoom   %d%%",z);
     AppendMenuW(m,MF_STRING|MF_DISABLED,0,titolo);
@@ -530,7 +551,8 @@ static void ui_impostazioni(void) {
     int scelta=TrackPopupMenu(m,TPM_RIGHTALIGN|TPM_RETURNCMD|TPM_NONOTIFY,
         r.right,r.bottom+px(4),0,G.win,NULL);
     DestroyMenu(m);
-    if(scelta==ID_MENO || scelta==ID_PIU || scelta==ID_AUTO)
+    if(scelta==SSH_DIALOG)server_impostazioni();
+    else if(scelta==ID_MENO || scelta==ID_PIU || scelta==ID_AUTO)
         ui_zoom(scelta==ID_MENO?-10:scelta==ID_PIU?10:0);
     else if(scelta==(pt_inglese?ID_IT:ID_EN))
         SendMessageW(G.win,WM_COMMAND,ID_LINGUA,0);
@@ -547,11 +569,15 @@ static void disponi(void) {
     int m=px(18), l=m,w=W-2*m, r=W-m, pad=px(16), gap=px(14), rh=px(34);
     int t=px(126), b=H-px(43), h=b-t;
     int x=l, y=px(67);
-    int right=r-px(158);
+    int right=r-rh;
     metti(G.tab,0,0,right-px(6),px(56));
-    metti(G.impostazioni,right,px(11),px(158),rh);
+    metti(G.impostazioni,right,px(11),rh,rh);
     int pred=G.pagina==4;
     int resto=w-px(649), wm=(int)(resto*.55), ws=resto-wm;
+    // Lo steering ha la sua fascia di strati: lì il menu dello strato (quello dello SAE) confonde.
+    int senza=G.pagina==2 && SendMessageW(G.tipo_st,CB_GETCURSEL,0,0)==ST_DWARFSTAR;
+    int fonti=senza && !G.classico, pod=fonti && x_remoto(), xs=r-px(240);   // le due sorgenti, come in Token Explorer
+    if(senza) wm=w-px(250)-(fonti?px(254):0)-(G.scaricando?px(134):0);
     metti(lbl_modello,x,y,px(74),rh); x+=px(76);
     metti(G.cb_modello,x,y,wm,px(350)); x+=wm+px(9);
     metti(G.bt_modello,x,y,px(165),rh); x+=px(185);
@@ -559,18 +585,28 @@ static void disponi(void) {
     metti(G.cb_strato,x,y,ws,px(450)); x+=ws+px(9);
     metti(G.bt_tutti,x,y,px(191),rh); x+=px(200);
     metti(G.bt_annulla,x,y,r-x,rh);
-    ui_visibile(lbl_strato,!pred); ui_visibile(G.cb_strato,!pred);
-    ui_visibile(G.bt_tutti,!pred); ui_visibile(G.bt_annulla,!pred);
+    if(senza) metti(G.bt_annulla,(fonti?xs-px(12):r)-px(122),y,px(122),rh);
+    ui_visibile(lbl_strato,!pred&&!senza); ui_visibile(G.cb_strato,!pred&&!senza);
+    ui_visibile(G.bt_tutti,!pred&&!senza); ui_visibile(G.bt_annulla,!pred&&!pod&&(!senza||G.scaricando));
     int server=pred && x_remoto();
-    ui_visibile(G.cb_modello,!pred); ui_visibile(G.bt_modello,!pred);
+    ui_visibile(G.cb_modello,!pred&&!pod); ui_visibile(G.bt_modello,!pred&&!pod);
+    if(G.pagina==2) {
+        for(int i=0;i<2;i++) ui_visibile(X.sorgenti[i],fonti);
+        ui_visibile(X.nome_server,pod); ui_visibile(X.host,pod);
+        if(fonti) { metti(X.sorgenti[0],xs,y,px(104),rh); metti(X.sorgenti[1],xs+px(110),y,px(130),rh); }
+        if(pod) {
+            metti(X.nome_server,l+px(78),y,xs-l-px(310),rh);
+            metti(X.host,xs-px(220),y,px(208),rh);
+        }
+    }
     if(G.pagina==4) {
         ui_visibile(X.nome_server,server);
         ui_visibile(X.file,!server); ui_visibile(X.host,server);
         // Da destra: il tasto, le due sorgenti, e il modello su tutto lo spazio che resta.
         int origine=r-px(132+12+130+6+104);
         if(server) {
-            metti(X.nome_server,l+px(78),y,origine-l-px(240),rh);
-            campo(X.host,origine-px(150),y,px(138),rh);
+            metti(X.nome_server,l+px(78),y,origine-l-px(310),rh);
+            metti(X.host,origine-px(220),y,px(208),rh);
         } else metti(X.file,l+px(76),y,origine-px(12)-l-px(76),px(420));
         metti(X.sorgenti[0],origine,y,px(104),rh);
         metti(X.sorgenti[1],origine+px(110),y,px(130),rh);
@@ -623,25 +659,91 @@ static void disponi(void) {
         tabella(G.lista2,x,y+px(58),w-2*pad,b-y-px(70));
         colonne(G.lista2,w-2*pad,(int[]){100,112,150,130,130,270},6,5);
     } else if(G.pagina==2) {
-        int alto=px(209);
+        int alto=px(G.opzioni_st?200:154), campo2=px(56);   // due righe intere di prompt
         pannello(l,t,w,alto);
         x=l+pad; y=t+px(12);
-        metti(lbl_prompt,x,y,px(85),px(47));
-        campo(G.prompt,x+px(88),y,w-2*pad-px(88),px(47));
-        y+=px(59);
-        metti(G.modo_f,x,y,px(180),rh); x+=px(188);
-        campo(G.feat3,x,y,px(91),rh); x+=px(106);
-        metti(G.modo_ab,x,y,px(316),rh); x+=px(327);
-        metti(G.modo_sp,x,y,px(372),rh);
-        x=l+pad; y+=px(47);
-        HWND nomi[]={lbl_forza,lbl_ntok,lbl_temp,lbl_seme}, valori[]={G.forza,G.ntok,G.temp,G.seme};
-        int lung[]={216,56,110,56};
-        for(int i=0;i<4;i++) {
-            metti(nomi[i],x,y,px(lung[i]),rh); x+=px(lung[i]+6);
-            campo(valori[i],x,y,px(88),rh); x+=px(108);
+        metti(lbl_prompt,x,y,px(85),campo2);
+        int snella=!G.classico;   // due tasti: gruppi A−B oppure una feature
+        int ds=SendMessageW(G.tipo_st,CB_GETCURSEL,0,0)==ST_DWARFSTAR;
+        HWND solo_ds[]={lbl_inizio,G.inizio,lbl_strati,G.strato_da,lbl_trattino,G.strato_a};
+        for(int i=0;i<6;i++) ShowWindow(solo_ds[i],(i<2?snella:ds)?SW_SHOWNA:SW_HIDE);
+        ShowWindow(G.da_gruppi,snella?SW_SHOWNA:SW_HIDE); ShowWindow(G.da_feature,snella?SW_SHOWNA:SW_HIDE);
+        int wp=w-2*pad-px(88), wi=snella?(int)(wp*.36):0;
+        campo(G.prompt,x+px(88),y,wp-wi-(snella?px(90):0),campo2);
+        if(snella) {
+            metti(lbl_inizio,r-pad-wi-px(76),y,px(72),campo2);
+            campo(G.inizio,r-pad-wi,y,wi,campo2);
         }
-        metti(G.genera,r-pad-px(164),y,px(164),rh);
-        metti(G.info3,l+pad,y+px(43),w-2*pad,px(28));
+        y+=campo2+px(10);
+        int ab=SendMessageW(G.modo_ab,BM_GETCHECK,0,0)==BST_CHECKED;
+        int tipo=(int)SendMessageW(G.tipo_st,CB_GETCURSEL,0,0);
+        int sp=tipo==ST_SPEGNI;
+        ShowWindow(G.aggiungi_st,!snella&&tipo==ST_INIZIALE?SW_SHOWNA:SW_HIDE);
+        ShowWindow(G.attenua_st,!snella&&tipo==ST_INIZIALE?SW_SHOWNA:SW_HIDE);
+        ShowWindow(lbl_feat3,ab||snella?SW_HIDE:SW_SHOWNA);
+        ShowWindow(G.feat3,ab?SW_HIDE:SW_SHOWNA);
+        ShowWindow(lbl_forza,sp?SW_HIDE:SW_SHOWNA);
+        ShowWindow(G.forza,sp?SW_HIDE:SW_SHOWNA);
+        if(snella) {
+            metti(G.da_gruppi,x,y,px(132),rh); x+=px(138);
+            metti(G.da_feature,x,y,px(106),rh); x+=px(114);
+            if(!ab) { campo(G.feat3,x,y,px(84),rh); x+=px(104); }
+            x-=px(198);
+        }
+        else if(ab) titolo(x,y,px(188),rh,TR(L"Direzione A−B",L"A−B direction"),G.font_b,INDACO);
+        else {
+            metti(lbl_feat3,x,y,px(79),rh);
+            campo(G.feat3,x+px(88),y,px(92),rh);
+        }
+        x+=px(198);
+        if(!snella && tipo==ST_INIZIALE) {
+            metti(G.aggiungi_st,x,y,px(128),rh); x+=px(134);
+            metti(G.attenua_st,x,y,px(117),rh); x+=px(136);
+        }
+        if(ds) {
+            x+=px(10); metti(lbl_strati,x,y,px(52),rh); x+=px(56);
+            campo(G.strato_da,x,y,px(50),rh); x+=px(56);
+            metti(lbl_trattino,x,y,px(14),rh); x+=px(18);
+            campo(G.strato_a,x,y,px(50),rh); x+=px(72);
+        }
+        if(!sp) {
+            int lw=snella?px(pt_inglese?72:52):px(pt_inglese?106:86);
+            metti(lbl_forza,x,y,lw,rh);
+            campo(G.forza,x+lw+px(4),y,px(74),rh);
+            x+=lw+px(94);
+        }
+        int durata=durata_visibile();
+        ShowWindow(G.durata,durata?SW_SHOWNA:SW_HIDE);
+        ShowWindow(lbl_durata,durata?SW_SHOWNA:SW_HIDE);
+        if(durata) {
+            int lw=snella?px(44):numero(G.forza,0)<0?px(110):px(pt_inglese?88:78);
+            metti(G.guida_st,x,y,lw,rh); x+=lw+px(4);
+            campo(G.durata,x,y,px(56),rh); x+=px(64);
+            metti(lbl_durata,x,y,snella?px(92):r-pad-px(310)-x,rh);
+        } else metti(G.guida_st,x,y,r-pad-px(310)-x,rh);
+        metti(G.opzioni_bt,r-pad-px(300),y,px(130),rh);
+        ShowWindow(G.opzioni_bt,snella?SW_HIDE:SW_SHOWNA);
+        metti(G.genera,r-pad-px(158),y,px(116),rh);
+        metti(G.pulisci_st,r-pad-rh,y,rh,rh);
+        HWND extra[]={G.tipo_st,G.modo_ab,lbl_ntok,G.ntok,lbl_temp,G.temp,lbl_seme,G.seme};
+        for(int i=0;i<8;i++) ShowWindow(extra[i],G.opzioni_st||(snella&&(i==2||i==3))?SW_SHOWNA:SW_HIDE);
+        if(snella) {
+            int xt=r-pad-px(158)-px(14)-px(60), ln=px(pt_inglese?54:78);
+            campo(G.ntok,xt,y,px(60),rh);
+            metti(lbl_ntok,xt-ln-px(2),y,ln,rh);
+        }
+        if(G.opzioni_st) {
+            x=l+pad; y+=px(46);
+            metti(G.tipo_st,x,y,px(222),px(190)); x+=px(234);
+            metti(G.modo_ab,x,y,px(236),rh); x+=px(260);
+            HWND nomi[]={lbl_ntok,lbl_temp,lbl_seme}, valori[]={G.ntok,G.temp,G.seme};
+            int lung[]={55,110,56};
+            for(int i=0;i<3;i++) {
+                metti(nomi[i],x,y,px(lung[i]),rh); x+=px(lung[i]+6);
+                campo(valori[i],x,y,px(78),rh); x+=px(95);
+            }
+        }
+        metti(G.info3,l+pad,y+px(40),w-2*pad,px(28));
         y=t+alto+gap;
         for(int j=0;j<2;j++) {
             x=j?xr:l; pannello(x,y,wg,b-y);

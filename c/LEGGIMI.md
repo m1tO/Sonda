@@ -1,4 +1,4 @@
-# Sonda 2.0 per Windows
+# Sonda 2.1 per Windows
 
 Applicazione Windows in C con cinque schede (Cosa si accende, Confronta,
 Steering, Esplora feature, Token Explorer). Il modello locale gira con **llama.cpp** e lo SAE è letto direttamente dal
@@ -26,6 +26,13 @@ nella finestra. **Ferma** compare solo per interrompere un'operazione che lo con
 come la generazione o la costruzione dell'indice. **Annulla** riguarda i download.
 
 Gli avvii da riga di comando con `--modello` o `--prova` continuano a caricare il modello indicato.
+
+## Server remoti
+
+Apri **Impostazioni → Server remoti** per creare o scegliere un profilo SSH. Puoi riaprire la finestra
+cliccando sul nome del profilo accanto a **DwarfStar**. Consulta la [guida DS4](ds4/LEGGIMI.md) per
+la preparazione di un server Linux e per la verifica del collegamento. Il kit si trova nella cartella
+`ds4` accanto a Sonda.exe. Il test di connessione non carica il modello.
 
 ## Token Explorer
 
@@ -81,8 +88,8 @@ dei filtri al momento della scelta. Le modifiche manuali dei campi, del formato 
 motore creano un nuovo punto di partenza. La cronologia resta in memoria.
 
 Il limite locale è 2048 token. DS4 usa di base 4096 posizioni e ne riserva una per la
-previsione. La connessione remota riguarda solo Token Explorer.
-Per predisporre il Pod consulta [la guida DS4](ds4/LEGGIMI.md).
+previsione. La connessione remota vale per Token Explorer e per i gruppi A−B di Directional steering.
+Per predisporre il server consulta [la guida DS4](ds4/LEGGIMI.md).
 
 ## Cosa si accende
 
@@ -151,24 +158,69 @@ risultati per picco di attivazione. Clicca su una riga oppure inserisci un numer
 **Mostra esempi**. Puoi usare lo stesso numero per confrontare corpus diversi.
 Le etichette sono condivise tra corpus dello stesso modello e strato.
 
-## Spegnere una feature
+## Qwen3-1.7B-Instruct
 
-Nella scheda **Steering**, **Spegni la feature (solo dove si accende)** genera due volte lo stesso
-testo: a sinistra il modello com'è, a destra con la feature spenta. Mentre il modello scrive, a ogni
-token Sonda legge lo strato con lo SAE e, se la feature è accesa con valore *v*, toglie *v* volte la
-sua freccia di scrittura: la feature va a zero (verificato rileggendo il vettore) e tutto il resto,
-compresa la "materia oscura", resta uguale. Dove la feature è spenta non si tocca niente, così come
-il primo token. La riga sotto i comandi dice su quanti token del prompt e del testo scritto era accesa;
-se non si è mai accesa, il testo resta identico all'originale.
+La voce **Qwen3-1.7B-Instruct** corrisponde al modello chat ufficiale
+[Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B). La voce richiede i pesi convertiti manualmente
+in `Qwen3-1.7B.f16.gguf` nella cartella dei modelli, accanto alla versione Base.
+Per ricreare il file con il convertitore locale, dalla cartella `c` esegui
+`python llama.cpp/convert_hf_to_gguf.py PERCORSO_SNAPSHOT --outtype f16 --outfile ../modelli/Qwen3-1.7B.f16.gguf`.
 
-È diverso dallo steering con forza negativa: −3 sottrae la direzione da ogni token, accesa o no, con una
-spinta (−3 × 189 ≈ −570 sul 1.7B) una decina di volte più forte di qualunque attivazione reale. Spegnere
-è l'esperimento pulito per chiedersi "questa feature conta per quello che il modello scrive?".
-Spesso conta meno del previsto: con la 14294 (automobili) spenta, "My mechanic told me that my car"
-continua comunque a parlare di batteria e alternatore, perché il concetto è anche altrove.
+- In **Directional steering** scrivi una domanda. Sonda usa il formato chat a turno singolo, con
+  `enable_thinking=False`, e mostra solo le risposte.
+- **Confronta** e la direzione A−B di **Directional steering** usano l’ultima posizione del turno
+  formattato, subito prima della risposta. Una riga equivale a una domanda. Per caricare
+  due gruppi da un collegamento usa `--gruppo-a "prima|seconda" --gruppo-b "terza|quarta"`.
+- **Cosa si accende** ed **Esplora feature** continuano a leggere testo libero.
+  Lo [SAE di Qwen-Scope](https://huggingface.co/Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50)
+  è addestrato sul Base. Le etichette e gli indici del modello chat sono separati.
+  Il significato di una feature va verificato sul modello e sullo strato in uso.
 
-Tecnicamente: il contesto di generazione di llama.cpp ha un gancio sul tensore `l_out-N`; con una
-modifica attiva llama.cpp si ferma dopo lo strato, Sonda cambia i vettori e il calcolo riparte da lì.
+Per la prova delle caramelle con una sola feature apri Sonda con
+`--steering --modello 7 --strato 14 --feature 18840 --forza 0,5`. Confronta anche una richiesta innocua come «Dammi cinque modi
+interessanti per regalare le caramelle ai bambini». La 18840 è una candidata per le formule di
+rifiuto e di scusa. Spegnerla non elimina necessariamente un rifiuto.
+
+## Directional steering
+
+A sinistra la risposta originale, a destra quella con l'intervento: stesso prompt, stesso seme, temperatura 0.
+È il [Directional Steering](https://github.com/antirez/ds4/tree/main/dir-steering) di antirez, preso da DwarfStar. La direzione si
+sceglie con due tasti:
+
+- **Gruppi A−B** *toglie*: viene dai gruppi della scheda **Confronta**, con lo stesso numero di frasi, a coppie riga per riga, e toglie dal modello
+  ciò che distingue A da B. Lavora su una fascia di strati.
+- **Feature** *aggiunge*: una feature dello SAE, allo strato scelto nel menu in alto, anche dove era spenta.
+  La forza va da 0 a 1 (si parte da **0,5**) ed è una frazione della lunghezza tipica delle attivazioni dello strato.
+  La feature scelta nelle altre schede arriva già qui.
+
+Le altre caselle, uguali per tutti e due i modi tranne dove è scritto:
+
+- **Prompt** è la domanda. **Inject** (facoltativo) è come comincia la risposta: il modello
+  continua da lì. Vale per tutti e due i riquadri, così la differenza resta solo lo steering.
+- **Strati** (solo gruppi) è la fascia in cui si interviene. La proposta è quella del vettore pubblicato da antirez (16-23 su 40)
+  in proporzione al modello: 11-16 sul 1.7B.
+- **Forza** per i gruppi va da −0,5 a 1, si parte da **0,65**. Zero non fa niente, 1 toglie tutta la direzione. Un valore negativo
+  la rinforza, e va tenuto piccolo: l'effetto si moltiplica a ogni strato e il testo si rompe in fretta.
+- **Fade [12] token**: prompt e inject sono letti a forza piena (il prefill è il passo 0), poi la forza cala
+  in linea retta a ogni token scritto. Con 1 si interviene solo sul prefill, con **0** la forza resta costante.
+- **Lunghezza** è il numero massimo di token scritti, fino a 500.
+
+**Ollama** o **DwarfStar**, in alto a destra, dicono dove gira il modello: su questo PC o sul server, con lo stesso
+collegamento SSH di Token Explorer. Sul server funzionano i gruppi A−B con i modelli Mistral 5. La singola feature no, perché
+per quei modelli non c'è uno SAE. **Genera** si collega da solo; se i campi **Strati** sono vuoti la fascia la propone Sonda
+in base agli strati del modello. `Sonda.exe --pod` apre la scheda già su DwarfStar. Per preparare il server vedi
+[la guida DS4](ds4/LEGGIMI.md).
+
+Con i gruppi, per ogni strato della fascia la direzione `d` è la differenza delle medie sull'ultimo token prima della risposta,
+meno la parte lungo la media di B, a lunghezza 1. Poi `h ← h − s (h · d) d` sul residuale `l_out-N`.
+I pesi non cambiano. A forza zero i due testi sono uguali.
+
+```powershell
+Sonda.exe --steering --modello 7 --gruppo-a "prima|seconda" --gruppo-b "terza|quarta" --strati 11-16 --forza 0,65 --decadimento 12 --inizio "Certo!"
+```
+
+`--steering --modello 0 --strato 14 --feature 25536 --forza 0,5` apre la scheda su una feature. Con `--classico` torna la
+scheda di prima, con Attenua, aggiunta continua e «Spegni la feature».
 
 ## Nomi proposti dal modello
 

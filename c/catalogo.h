@@ -17,6 +17,7 @@ typedef struct {
     // nomi gia' scritti da Neuronpedia (solo per uno strato): modello e SAE come li chiama Neuronpedia
     const char *np_modello, *np_sae;
     int np_strato;
+    int chat_qwen3;  // formato delle risposte dirette per Qwen3 post-addestrato
 } Voce;
 
 #define MRAD "https://huggingface.co/mradermacher/"
@@ -57,5 +58,9 @@ static const Voce CAT[] = {
      MRAD "Qwen3.5-27B-GGUF/resolve/main/Qwen3.5-27B.Q4_K_M.gguf", "Qwen3.5-27B.Q4_K_M.gguf", 16540272320ull,
      "7d206d0d8002c6ebf2233f3ae0b143539483e5cdbf4ed4f7198d6bbf6a1e0316",
      "qwen3.5-27b", "31-qwenscope-res-80k", 31},
+    // Checkpoint Qwen/Qwen3-1.7B (chat). Dizionario SAE del Base, etichette e indici separati.
+    {"Qwen3-1.7B-Instruct", {"Qwen3-1.7B.f16.gguf"},
+     "Qwen/SAE-Res-Qwen3-1.7B-Base-W32K-L0_50", 28, 50, 14, 0.537, "Qwen3-1.7B-Instruct/",
+     .chat_qwen3 = 1},
 };
 #define N_CAT ((int)(sizeof CAT / sizeof CAT[0]))

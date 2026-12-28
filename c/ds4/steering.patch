@@ -1,0 +1,141 @@
+--- a/ds4.h
++++ b/ds4.h
+@@ -429,6 +429,14 @@
+ /* Change steering for future evaluation without rebuilding the existing KV
+  * state. Live changes are currently limited to non-distributed sessions. */
+ int ds4_session_set_directional_steering_ffn(ds4_session *s, float scale);
++/* Sonda: steering for Mistral 5 on one GPU, set from memory while the model stays loaded.
++ * dirs holds one unit direction per block (a zero row skips it). A NULL capture stops reading;
++ * otherwise each forward stores the residual of its last token, averaged over the wide streams.
++ * All return 0 on success. Start a new prompt with ds4_session_invalidate(). */
++int ds4_session_sonda_blocks(ds4_session *s);
++int ds4_session_sonda_directions(ds4_session *s, const float *dirs);
++int ds4_session_sonda_strength(ds4_session *s, float scale);
++int ds4_session_sonda_capture(ds4_session *s, float *rows);
+ bool ds4_session_is_distributed(ds4_session *s);
+ void ds4_session_set_progress(ds4_session *s, ds4_session_progress_fn fn, void *ud);
+ /* UI-only progress. It may report fine-grained progress inside a prefill chunk;
+--- a/ds4.c
++++ b/ds4.c
+@@ -65039,6 +65039,11 @@
+     ds4_gpu_tensor *mtp_snap_gdp_v_hist[DS4_MAX_LAYER];
+     bool            mtp_state_swapped;
+     uint32_t        mtp_h_rows;
++    /* Sonda: directional steering and residual capture */
++    ds4_gpu_tensor *steer_dirs;
++    float           steer_scale;
++    bool            steer_layer[DS4_MAX_LAYER];
++    float          *steer_capture; /* [n_blocks, E], owned by the caller */
+ } ds4_m5_gpu_graph;
+ 
+ static bool m5_graph_alloc(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
+@@ -74763,6 +74768,7 @@
+     ds4_gpu_tensor_free(g->logits);
+     ds4_gpu_tensor_free(g->argmax_id);
+     ds4_gpu_tensor_free(g->d_pos0);
++    ds4_gpu_tensor_free(g->steer_dirs);
+     ds4_gpu_tensor_free(g->ssd_up_pool);
+     ds4_gpu_tensor_free(g->ssd_dn_pool);
+     ds4_gpu_tensor_free(g->ssd_slots_gpu);
+@@ -75740,6 +75746,21 @@
+     return true;
+ }
+ 
++/* Sonda: mean over the wide streams of the last token, after block il. */
++static bool m5_sonda_capture(const ds4_m5_gpu_graph *g, uint32_t il, uint32_t T) {
++    const uint32_t E = DS4_N_EMBD, WR = g_ds4_m5.wide_residual_count;
++    const uint64_t bytes = (uint64_t)WR * E * sizeof(float);
++    float *rows = xmalloc((size_t)bytes), *out = g->steer_capture + (size_t)il * E;
++    const bool ok = ds4_gpu_tensor_read(g->R, (uint64_t)(T - 1u) * bytes, rows, bytes) != 0;
++    for (uint32_t i = 0; ok && i < E; i++) {
++        float sum = 0.0f;
++        for (uint32_t s = 0; s < WR; s++) sum += rows[(size_t)s * E + i];
++        out[i] = sum / (float)WR;
++    }
++    free(rows);
++    return ok;
++}
++
+ static bool m5_graph_forward_tokens_ex(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_weights *w,
+                                        const int *tokens, uint32_t n_tokens, bool all_logits,
+                                        float *logits_out, int32_t *argmax_out) {
+@@ -75797,7 +75818,10 @@
+         if (!ok) return false;
+     }
+ 
++    /* A captured decode graph has no steering step and would freeze its scale. */
++    const bool steer = g->steer_dirs && g->steer_scale != 0.0f;
+     const bool try_decode_graph = (!has_vision_in_chunk && !g->ssd_streaming && g->tp_world <= 1u &&
++                                   !steer && !g->steer_capture &&
+                                    ((T == 1u && !all_logits) || (T == 2u && all_logits)) &&
+                                    ds4_gpu_decode_graphs_supported());
+     ds4_decode_graph_key dg_key;
+@@ -76058,6 +76082,17 @@
+             ok = ok && ds4_gpu_m5_wr_write_tensor(g->R, g->u, g->u_sh, m->map, m->size,
+                     l->m5_ffn_write->abs_offset, l->m5_ffn_retain->abs_offset, T, E, WR, max_forget);
+         }
++
++        /* 3. Sonda: same projection as V4.1, on each wide stream after the FFN. */
++        if (steer && g->steer_layer[il])
++            ok = ok && ds4_gpu_directional_steering_project_tensor(g->R, g->steer_dirs, il,
++                    E, T * WR, g->steer_scale) != 0;
++        if (ok && g->steer_capture) {
++            ok = ds4_gpu_end_commands() != 0;
++            in_cmd = false;
++            if (ok) ok = m5_sonda_capture(g, il, T);
++            if (ok) in_cmd = ok = ds4_gpu_begin_commands() != 0;
++        }
+     }
+ 
+     m5_ssd_ahead_finish(g, ahead, 0); /* Also drain on a failed GPU command. */
+@@ -95684,6 +95719,50 @@
+ #endif
+ }
+ 
++#if !defined(DS4_NO_GPU) && defined(DS4_HAS_MISTRAL5_GPU)
++static ds4_m5_gpu_graph *sonda_graph(ds4_session *s) {
++    if (!s || !s->engine || !ds4_model_is_mistral5() || !s->m5_graph_ready ||
++        s->distributed || s->engine->tp.active) return NULL;
++    return &s->m5_graph;
++}
++int ds4_session_sonda_blocks(ds4_session *s) {
++    return sonda_graph(s) ? (int)g_ds4_m5.n_blocks : 0;
++}
++int ds4_session_sonda_directions(ds4_session *s, const float *dirs) {
++    ds4_m5_gpu_graph *g = sonda_graph(s);
++    if (!g || !dirs) return 1;
++    const uint64_t n = (uint64_t)g_ds4_m5.n_blocks * DS4_N_EMBD;
++    bool active[DS4_MAX_LAYER] = {false};
++    for (uint64_t i = 0; i < n; i++) {
++        uint32_t bits; /* fast-math build: test the exponent, not isfinite() */
++        memcpy(&bits, &dirs[i], sizeof(bits));
++        if ((bits & 0x7f800000u) == 0x7f800000u) return 1;
++        if (bits & 0x7fffffffu) active[i / DS4_N_EMBD] = true;
++    }
++    if (!g->steer_dirs) g->steer_dirs = ds4_gpu_tensor_alloc(n * sizeof(dirs[0]));
++    if (!g->steer_dirs || ds4_gpu_tensor_write(g->steer_dirs, 0, dirs, n * sizeof(dirs[0])) == 0) return 1;
++    memcpy(g->steer_layer, active, sizeof(active));
++    return 0;
++}
++int ds4_session_sonda_strength(ds4_session *s, float scale) {
++    ds4_m5_gpu_graph *g = sonda_graph(s);
++    if (!g || !(scale >= -100.0f && scale <= 100.0f) || (scale != 0.0f && !g->steer_dirs)) return 1;
++    g->steer_scale = scale;
++    return 0;
++}
++int ds4_session_sonda_capture(ds4_session *s, float *rows) {
++    ds4_m5_gpu_graph *g = sonda_graph(s);
++    if (!g) return 1;
++    g->steer_capture = rows;
++    return 0;
++}
++#else
++int ds4_session_sonda_blocks(ds4_session *s) { (void)s; return 0; }
++int ds4_session_sonda_directions(ds4_session *s, const float *dirs) { (void)s; (void)dirs; return 1; }
++int ds4_session_sonda_strength(ds4_session *s, float scale) { (void)s; (void)scale; return 1; }
++int ds4_session_sonda_capture(ds4_session *s, float *rows) { (void)s; (void)rows; return 1; }
++#endif
++
+ void ds4_session_invalidate(ds4_session *s) {
+     if (!s) return;
+     if (ds4_session_tp_leader(s) &&

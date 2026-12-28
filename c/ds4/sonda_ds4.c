@@ -33,24 +33,75 @@ static int scrivi_dizionario(FILE *out, ds4_engine *e, int n) {
     return !ok;
 }
 
+// La domanda nel formato del modello, fino a subito prima della risposta. 1 = tutto bene.
+static int domanda_chat(ds4_engine *e, const char *testo, int ragiona, ds4_tokens *t) {
+    if (!ds4_engine_is_mistral5(e)) return 0;
+    ds4_chat_begin(e, t);
+    ds4_chat_append_message(e, t, "user", testo);
+    int prima = t->len;
+    ds4_tokenize_rendered_chat(e, ragiona ? "[THINK]" : "[THINK][/THINK]", t);
+    return t->len == prima + (ragiona ? 1 : 2);
+}
+
+// Steering: 3 = misure, 4 = attivazioni di una domanda, 5 = direzioni, 6 = forza. Restituisce 0 se va avanti.
+static int steering(FILE *out, ds4_engine *e, ds4_session *s, const uint32_t q[4], char *testo) {
+    int32_t misure[2] = {ds4_session_sonda_blocks(s), ds4_engine_embd_dim(e)}, esito = 0;
+    size_t n = (size_t)misure[0] * misure[1];
+    if (q[2] || misure[0] < 0 || misure[1] < 1) return 1;
+    if (q[3] == 3) return fwrite(misure, sizeof misure, 1, out) != 1 || fflush(out);
+    if (q[3] == 6) {
+        float forza; memcpy(&forza, &q[0], 4);
+        if (q[1]) ds4_session_invalidate(s);
+        esito = ds4_session_sonda_strength(s, forza);
+        return fwrite(&esito, 4, 1, out) != 1 || fflush(out);
+    }
+    float *v = n ? malloc(n * sizeof *v) : NULL;
+    if (!v) return 1;
+    int male = 0;
+    if (q[3] == 5) {
+        male = q[0] != (uint32_t)misure[0] || q[1] != (uint32_t)misure[1] || fread(v, sizeof *v, n, stdin) != n;
+        if (!male) esito = ds4_session_sonda_directions(s, v);
+        n = 0;
+    } else {
+        char errore[512] = "";
+        ds4_tokens t = {0};
+        male = !q[0] || q[0] > MAX_TESTO || fread(testo, 1, q[0], stdin) != q[0] || memchr(testo, 0, q[0]) != NULL;
+        if (!male) {
+            testo[q[0]] = 0;
+            male = !domanda_chat(e, testo, 0, &t);
+        }
+        if (!male && t.len < contesto) {
+            memset(v, 0, n * sizeof *v);
+            ds4_session_invalidate(s);
+            esito = ds4_session_sonda_strength(s, 0) || ds4_session_sonda_capture(s, v) ||
+                    ds4_session_sync(s, &t, errore, sizeof errore) ? -1 : t.len;
+            ds4_session_sonda_capture(s, NULL);
+            ds4_session_invalidate(s);
+            if (esito < 0) fprintf(stderr, "Sonda DS4: %s\n", errore);
+        }
+        if (esito <= 0) n = 0;
+        ds4_tokens_free(&t);
+    }
+    if (!male) male = fwrite(&esito, 4, 1, out) != 1 || fwrite(v, sizeof *v, n, out) != n || fflush(out);
+    free(v);
+    return male;
+}
+
 static int servi(FILE *out, ds4_engine *e, ds4_session *s, int n, float *logit) {
     if (scrivi_dizionario(out, e, n)) return 1;
     char testo[MAX_TESTO+1], errore[512];
     // Richiesta SND2: byte del prompt, numero di ID, byte della risposta, modalità.
     uint32_t q[4], id;
     while (fread(q, sizeof q, 1, stdin) == 1) {
+        if (q[3] >= 3 && q[3] <= 6) {
+            if (steering(out, e, s, q, testo)) return 1;
+            continue;
+        }
         if (q[0] > MAX_TESTO || q[2] > MAX_TESTO-q[0] || q[1] > 4096 || q[3] > 2 ||
             fread(testo, 1, q[0], stdin) != q[0] || memchr(testo, 0, q[0])) return 1;
         testo[q[0]] = 0;
         ds4_tokens t = {0};
-        if (q[3]) {
-            if (!ds4_engine_is_mistral5(e)) return 1;
-            ds4_chat_begin(e, &t);
-            ds4_chat_append_message(e, &t, "user", testo);
-            int prima = t.len;
-            ds4_tokenize_rendered_chat(e, q[3] == 1 ? "[THINK][/THINK]" : "[THINK]", &t);
-            if (t.len != prima + (q[3] == 1 ? 2 : 1)) { ds4_tokens_free(&t); return 1; }
-        }
+        if (q[3] && !domanda_chat(e, testo, q[3] == 2, &t)) { ds4_tokens_free(&t); return 1; }
         // In modalità libera la tokenizzazione può attraversare il confine dei campi.
         char *risposta = testo + (q[3] ? 0 : q[0]);
         if (fread(risposta, 1, q[2], stdin) != q[2] || memchr(risposta, 0, q[2])) {

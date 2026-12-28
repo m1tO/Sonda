@@ -37,7 +37,7 @@ typedef struct {
     int32_t input[32768];
     int32_t ids[4096];
     int n, usati, remoto, errore;
-    wchar_t host[81];
+    ServerSSH server;
     int blocchi, strati;
     char file[4*MAX_PATH];   // vuoto = modello del catalogo
     Lessico nuovo;
@@ -110,7 +110,7 @@ static int x_azione(void) {
 }
 static const wchar_t *x_invito(void) {
     switch (x_azione()) {
-    case COLLEGA: return TR(L"Premi Collega quando il Pod è pronto.",L"Click Connect when the Pod is ready.");
+    case COLLEGA: return TR(L"Premi Collega quando il server è pronto.",L"Click Connect when the server is ready.");
     case SCARICA: return TR(L"Questo modello non è sul PC. Premi Scarica.",L"This model is not on this PC. Click Download.");
     case ANNULLA: return TR(L"Scarico il modello…",L"Downloading the model…");
     case CARICAMENTO: return TR(L"Carico il modello…",L"Loading the model…");
@@ -146,7 +146,7 @@ static void x_svuota(int tutto) {
     free(X.c); X.c = NULL;
     free(X.prefisso); X.prefisso = NULL;
     if (tutto) {
-        SetWindowTextW(X.nome_server,TR(L"Collega il Pod per leggere il modello",L"Connect to the Pod to read the model"));
+        SetWindowTextW(X.nome_server,TR(L"Collega il server per leggere il modello",L"Connect to the server to read the model"));
         X.collegato = 0; x_libera(&X.voc); ds_chiudi(&X.ds); }
     SetWindowTextW(X.input, TR(L"▸  Input del modello", L"▸  Model input"));
     SetWindowTextW(X.live, x_remoto() && !X.collegato ? TR(L"Da collegare",L"Disconnected") : TR(L"In attesa",L"Waiting"));
@@ -221,7 +221,7 @@ static int x_dizionario(PassoToken *a, Motore *m) {
     Lessico *l = &a->nuovo;
     unsigned char *buf = NULL;
     uint32_t len = 0, pos = 0;
-    if (a->remoto && !ds_apri(&X.ds, a->host, &buf, &len)) { free(buf); return 0; }
+    if (a->remoto && !ds_apri(&X.ds, &a->server, &buf, &len)) { free(buf); return 0; }
     int n = a->remoto ? X.ds.n : motore_vocabolario(m);
     l->v = calloc(n, sizeof(VoceToken));
     if (!l->v) { free(buf); return 0; }
@@ -571,14 +571,14 @@ static int x_avvia(void) {
     if (!a) return 0;
     a->remoto = x_remoto(); a->seq=X.seq; a->inizio=GetTickCount64();
     a->modo=a->remoto?ComboBox_GetCurSel(X.modo):0;
-    GetWindowTextW(X.host, a->host, 81);
+    a->server = *server_attivo();
     if (x_locale()) strcpy(a->file, X.scelto);
     a->prompt = x_leggi(X.prompt);
     int nuovo=!X.nn;
     if (nuovo) { free(X.prefisso); X.prefisso=x_leggi(X.risposta); }
     a->risposta=_strdup(X.prefisso);
-    if (!a->risposta || (!*a->prompt && (a->modo || !*a->risposta)) || (a->remoto && !ds_alias_valido(a->host))) {
-        SetWindowTextW(X.info,TR(L"Controlla il testo e l’alias SSH se usi DS4.",L"Check your text and SSH alias if using DS4."));
+    if (!a->risposta || (!*a->prompt && (a->modo || !*a->risposta)) || (a->remoto && !ssh_valido(&a->server))) {
+        SetWindowTextW(X.info,TR(L"Controlla il testo e il profilo SSH se usi DS4.",L"Check your text and SSH profile if using DS4."));
         X.errore=1;
         x_libera_passo(a); return 0;
     }
@@ -663,7 +663,7 @@ static void x_finito(void) {
         SetWindowTextW(X.info, a->errore == 2 ? TR(L"Testo vuoto o contesto esaurito. Riduci il testo o torna indietro.", L"Empty text or context full. Shorten the text or go back.") :
             a->errore == 3 ? TR(L"Questo GGUF non si apre: formato non supportato o memoria insufficiente.", L"This GGUF does not open: unsupported format or not enough memory.") :
             X.ds.annulla ? TR(L"Connessione interrotta.", L"Connection stopped.") :
-            a->remoto ? TR(L"DS4 non disponibile. Controlla alias, chiave SSH, programma e modello sul server.", L"DS4 unavailable. Check SSH alias, key, executable and model on server.") :
+            a->remoto ? TR(L"DS4 non disponibile. Controlla profilo, chiave SSH, programma e modello sul server.", L"DS4 unavailable. Check SSH profile, key, executable and model on server.") :
             TR(L"Impossibile leggere i logit.", L"Cannot read logits."));
         wchar_t *messaggio=testo_di(X.info);
         stato(L"%ls",messaggio); free(messaggio);
@@ -909,6 +909,7 @@ static void x_scegli_voce(int i) {
     cambia_modello(mod);
     x_prevedi(); x_allinea(); aggiorna_tasti();
 }
+static void steering_sorgente(void);
 static void x_usa_remoto(int si) {
     Button_SetCheck(X.sorgenti[0],si?BST_UNCHECKED:BST_CHECKED);
     Button_SetCheck(X.sorgenti[1],si?BST_CHECKED:BST_UNCHECKED);
@@ -918,6 +919,7 @@ static void x_usa_remoto(int si) {
     else X.sorgente=X.locale_prima;
     x_svuota(1);
     ComboBox_SetCurSel(X.modo,si?1:0);
+    steering_sorgente();
     stato(L"");
     aggiorna_tasti();
 }
@@ -968,7 +970,7 @@ static void x_comando(int id, int cod) {
         disponi(); return;
     }
     if (X.busy || G.occupato) return;
-    if (id==XT_HOST && cod==EN_CHANGE) { x_svuota(1); aggiorna_tasti(); return; }
+    if (id==XT_HOST && cod==BN_CLICKED) { server_impostazioni(); return; }
     if (id==XT_FILE && (cod==CBN_SELENDOK || (cod==CBN_SELCHANGE && !ComboBox_GetDroppedState(X.file)))) {
         x_scegli_voce(ComboBox_GetCurSel(X.file)); return;
     }
@@ -1057,8 +1059,7 @@ static void x_crea(void) {
     X.sorgenti[0]=crea(L"BUTTON",L"Ollama",BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,0,XT_LOCALE,4);
     X.sorgenti[1]=crea(L"BUTTON",L"DwarfStar",BS_AUTORADIOBUTTON,0,XT_DS,4);
     Button_SetCheck(X.sorgenti[0],BST_CHECKED);
-    X.host = crea(L"EDIT", L"sonda-ds4", ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP, WS_EX_CLIENTEDGE, XT_HOST, 4);
-    SendMessageW(X.host, EM_SETLIMITTEXT, 80, 0);
+    X.host = crea(L"BUTTON", server_attivo()->nome, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 0, XT_HOST, 4);
     X.vai = crea(L"BUTTON", TR(L"Prevedi", L"Predict"), BS_PUSHBUTTON | WS_TABSTOP, 0, XT_VAI, 4);
     X.profilo = crea(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, XT_PROFILO, 4);
     ComboBox_AddString(X.profilo, TR(L"Profilo A", L"Profile A"));

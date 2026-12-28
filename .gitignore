@@ -35,3 +35,11 @@ etichette.json
 corpus/
 indici/
 sae/
+# Profili e chiavi locali
+server-ssh.ini.*
+.ssh/
+id_ed25519
+id_rsa
+id_ecdsa
+*.ppk
+*.pfx

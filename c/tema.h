@@ -14,7 +14,7 @@
 enum { ID_MENO=910, ID_AUTO, ID_PIU, ID_IT, ID_EN };
 static struct {
     HWND sopra, grafico;
-    HFONT marchio, piccolo, grande, dati, numeri;
+    HFONT marchio, piccolo, grande, dati, numeri, icone;
     HBRUSH fondo, campo;
     HIMAGELIST righe;
     double dpi;
@@ -47,6 +47,8 @@ static int riga_scelta(NMLVCUSTOMDRAW *cd) {
     cd->nmcd.uItemState &= ~(CDIS_SELECTED|CDIS_FOCUS);
     return ListView_GetItemState(cd->nmcd.hdr.hwndFrom,(int)cd->nmcd.dwItemSpec,LVIS_SELECTED)!=0;
 }
+// L'ordine a schermo delle schede: il numero della pagina resta quello di sempre.
+static const int ORDINE_SCHEDE[]={0,1,3,2,4};
 static void navigazione(HDC dc, RECT rc) {
     pieno(dc,rc,CARTA);
     int m=px(20), y=rc.bottom/2;
@@ -59,7 +61,8 @@ static void navigazione(HDC dc, RECT rc) {
     scritta(dc,area(m+px(43),0,px(95),rc.bottom),L"Sonda",V.marchio,INCHIOSTRO,0);
     int x=m+px(148);
     pieno(dc,area(x-px(12),y-px(13),1,px(26)),BORDO);
-    for (int i=0;i<N_SCHEDE;i++) {
+    for (int k=0;k<N_SCHEDE;k++) {
+        int i=ORDINE_SCHEDE[k];
         SIZE sz; SelectObject(dc,G.font_b);
         GetTextExtentPoint32W(dc,NOMI_SCHEDE[i],(int)wcslen(NOMI_SCHEDE[i]),&sz);
         int w=sz.cx+px(30);

@@ -27,6 +27,11 @@
 #include "dati.h"
 #include "nomi.h"
 #include "motore.h"
+#include "steering.h"
+#include "server_ssh.h"
+static ProfiliSSH profili_ssh;
+static const ServerSSH *server_attivo(void) { return &profili_ssh.v[profili_ssh.attivo]; }
+static void server_impostazioni(void);
 #include "sae.h"
 #include "scarica.h"
 #include "corpus.h"
@@ -41,15 +46,15 @@
 // ------------------------------------------------------------------ messaggi
 enum {
     WM_FINE_CARICA = WM_APP + 1, WM_FINE_ANALISI, WM_PEZZO, WM_FINE_GENERA, WM_STATO,
-    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO, WM_NOME, WM_NOMI_FINE,
+    WM_FINE_INDICE, WM_FINE_CONFRONTO, WM_DL_PROGRESSO, WM_DL_FINE, WM_ERRORE, WM_CORPUS, WM_SAE_CALCOLO, WM_NOME, WM_NOMI_FINE, WM_POD,
 };
 
 enum {
     ID_MODELLO = 100, ID_SCARICA_MODELLO, ID_STRATO, ID_SCARICA, ID_SCARICA_TUTTI, ID_ANNULLA, ID_BARRA, ID_STATO, ID_TAB,
     ID_TESTO = 200, ID_QUANTE, ID_ANALIZZA, ID_LISTA1, ID_CALORE, ID_ESEMPI1, ID_TITOLO1, ID_ESTENDI, ID_CERCA1,
     ID_GRUPPO_A = 300, ID_GRUPPO_B, ID_QUANTE2, ID_CONFRONTA, ID_LISTA2,
-    ID_PROMPT = 400, ID_MODO_F, ID_MODO_AB, ID_MODO_SP, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
-    ID_ORIG, ID_MOD, ID_INFO3,
+    ID_PROMPT = 400, ID_TIPO_ST, ID_MODO_AB, ID_OPZIONI_ST, ID_FEAT3, ID_FORZA, ID_NTOK, ID_TEMP, ID_SEME, ID_GENERA, ID_FERMA,
+    ID_ORIG, ID_MOD, ID_INFO3, ID_AGGIUNGI_ST, ID_ATTENUA_ST, ID_PULISCI_ST, ID_DURATA, ID_STRATO_DA, ID_STRATO_A, ID_INIZIO, ID_DA_GRUPPI, ID_DA_FEATURE,
     ID_INDICE = 500, ID_SUGGERISCI, ID_FEAT4, ID_MOSTRA, ID_ESEMPI4, ID_ETICHETTA, ID_SALVA, ID_SUGG, ID_TUTTE,
     ID_CORPUS, ID_LINGUA, ID_NOMINA, ID_IMPOSTAZIONI,
 };
@@ -76,7 +81,11 @@ static struct {
     HWND win, tab, cb_modello, bt_modello, cb_strato, bt_tutti, bt_annulla, barra, stato, carica;
     HWND testo, quante, analizza, lista1, calore, esempi1, titolo1, estendi, cerca1;
     HWND gruppo_a, gruppo_b, quante2, confronta, lista2;
-    HWND prompt, modo_f, modo_ab, modo_sp, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3;
+    int opzioni_st, precedente_st, strati_fascia, classico;
+    HWND da_gruppi, da_feature;   // da dove viene la direzione dello steering
+    HWND aggiungi_st, attenua_st;
+    wchar_t forze_st[5][16]; // conserva separatamente somma iniziale, attenuazione e somma continua
+    HWND prompt, tipo_st, modo_ab, opzioni_bt, guida_st, durata, strato_da, strato_a, inizio, feat3, forza, ntok, temp, seme, genera, ferma, orig, mod, info3, pulisci_st;
     HWND indice_bt, suggerisci, feat4, mostra, esempi4, etichetta, salva, sugg, tutte;
     HWND cb_corpus, impostazioni, nomina;
     Motore *nominatore;      // il piccolo modello "istruito" che propone i nomi delle feature
@@ -482,19 +491,29 @@ typedef struct { char **a, **b; int na, nb, strato, quante; } ArgConfronto;
 typedef struct { int f; int lato; float diff, ma, mb; } RigaC;
 typedef struct { RigaC *r; int n; int strato; } Confronto;
 
+// Il confronto chat usa la posizione che predice la prima parola dell'assistente.
+// La stessa posizione deve essere usata per lo SAE e per la direzione A−B.
+static int token_confronto(const char *testo, int32_t *tok) {
+    return CAT[G.modello_caricato].chat_qwen3
+        ? motore_tokenizza_qwen3(G.m, testo, tok, MAX_TOK)
+        : motore_tokenizza(G.m, testo, tok, MAX_TOK);
+}
+static int inizio_confronto(int n) { return CAT[G.modello_caricato].chat_qwen3 ? n - 1 : 1; }
+
 static float *medie_sae(char **frasi, int n, int strato) {
     int F = G.sae.d_sae, k = CAT[G.modello_caricato].k;
     float *m = calloc(F, sizeof(float)); long tot = 0;
     for (int s = 0; s < n && !G.ferma_lavoro; s++) {
-        int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[s], tok, MAX_TOK);
+        int32_t tok[MAX_TOK]; int nt = token_confronto(frasi[s], tok);
+        if (nt < 0) { free(m); return NULL; }
         if (nt < 2) continue;
         float *h = motore_leggi(G.m, tok, nt, strato);
-        if (!h) continue;
-        int *I = malloc(sizeof(int) * nt * k); float *V = malloc(sizeof(float) * nt * k);
-        codifica_sae(h, nt, k, I, V);
-        for (int t = 1; t < nt; t++) for (int j = 0; j < k; j++) m[I[t * k + j]] += V[t * k + j];
-        tot += nt - 1;
-        free(I); free(V); free(h);
+        if (!h) { free(m); return NULL; }
+        int da = inizio_confronto(nt), righe = nt - da;
+        int *I = malloc(sizeof(int) * righe * k); float *V = malloc(sizeof(float) * righe * k);
+        codifica_sae(h + (size_t)da * G.sae.d_model, righe, k, I, V);
+        for (int j = 0; j < righe * k; j++) m[I[j]] += V[j];
+        tot += righe; free(I); free(V); free(h);
     }
     for (int f = 0; f < F; f++) m[f] /= tot ? tot : 1;
     return m;
@@ -506,6 +525,12 @@ static void lav_confronta(void *p) {
     if (!prepara_sae(a->strato)) goto fine;
     stato_da_thread(TR(L"Confronto %d frasi contro %d allo strato %d…", L"Comparing %d sentences against %d at layer %d…"), a->na, a->nb, a->strato);
     float *ma = medie_sae(a->a, a->na, a->strato), *mb = medie_sae(a->b, a->nb, a->strato);
+    if (!ma || !mb) {
+        free(ma); free(mb);
+        errore_da_thread(TR(L"Verifica le frasi dei due gruppi. Limite di 512 token inclusi i marcatori di chat.",
+                            L"Check both groups. Limit of 512 tokens including chat markers."));
+        goto fine;
+    }
     if (G.ferma_lavoro) { free(ma); free(mb); stato_da_thread(TR(L"Confronto interrotto.", L"Comparison stopped.")); goto fine; }
     int F = G.sae.d_sae;
     Confronto *c = calloc(1, sizeof *c);
@@ -534,8 +559,12 @@ fine:
 }
 
 // --- 3. steering
+enum { ST_INIZIALE, ST_SOMMA, ST_SPEGNI, ST_DWARFSTAR };
+enum { ST_AGGIUNGI, ST_ATTENUA, ST_CONTINUA, ST_SPENTA, ST_FASCIA };
+enum { DURATA_ST = 12, DURATA_MAX = 500 };   // token del decadimento: valore di partenza e massimo
 typedef struct {
-    char *prompt; int strato, modo_ab, spegni, feature, max_tok; float forza, temp; uint32_t seme;
+    char *prompt; int strato, modo_ab, spegni, iniziale, aggiungi, feature, max_tok, durata, dwarfstar, da, fino; char *inizio; float forza, temp; uint32_t seme;
+    int remoto; ServerSSH server;   // DwarfStar sul server
     char **a, **b; int na, nb;
 } ArgGenera;
 typedef struct { int quale; } CtxPezzo;
@@ -548,17 +577,34 @@ static float *media_residual(char **frasi, int n, int strato) {
     int D = motore_n_embd(G.m);
     double *s = calloc(D, sizeof(double)); long tot = 0;
     for (int i = 0; i < n; i++) {
-        int32_t tok[MAX_TOK]; int nt = motore_tokenizza(G.m, frasi[i], tok, MAX_TOK);
+        int32_t tok[MAX_TOK]; int nt = token_confronto(frasi[i], tok);
+        if (nt < 0) { free(s); return NULL; }
         if (nt < 2) continue;
         float *h = motore_leggi(G.m, tok, nt, strato);
-        if (!h) continue;
-        for (int t = 1; t < nt; t++) for (int d = 0; d < D; d++) s[d] += h[(size_t)t * D + d];
-        tot += nt - 1; free(h);
+        if (!h) { free(s); return NULL; }
+        int da = inizio_confronto(nt);
+        for (int t = da; t < nt; t++) for (int d = 0; d < D; d++) s[d] += h[(size_t)t * D + d];
+        tot += nt - da; free(h);
     }
     float *m = malloc(sizeof(float) * D);
     for (int d = 0; d < D; d++) m[d] = (float)(s[d] / (tot ? tot : 1));
     free(s);
     return m;
+}
+// Le direzioni di DwarfStar, una per strato: ultimo token prima della risposta, coppie riga per riga.
+static float *direzioni_dwarfstar(ArgGenera *a, int coppie) {
+    int D = motore_n_embd(G.m), L = motore_n_strati(G.m), ok = 1;
+    double *s[2] = {calloc((size_t)L * D, sizeof(double)), calloc((size_t)L * D, sizeof(double))};
+    float *dirs = calloc((size_t)L * D, sizeof(float));
+    for (int g = 0; g < 2; g++) for (int i = 0; ok && i < coppie && !G.ferma_lavoro; i++) {
+        int32_t tok[MAX_TOK]; int n = token_confronto(g ? a->b[i] : a->a[i], tok);
+        ok = n > 0 && motore_leggi_fascia(G.m, tok, n, a->da, a->fino, s[g]);
+    }
+    for (int l = a->da; ok && l <= a->fino && !G.ferma_lavoro; l++)
+        ok = direzione_dwarfstar(s[0] + (size_t)l * D, s[1] + (size_t)l * D, coppie, D, dirs + (size_t)l * D);
+    free(s[0]); free(s[1]);
+    if (!ok) { free(dirs); return NULL; }
+    return dirs;
 }
 // "Spegni": dove la feature e' accesa si toglie esattamente il suo contributo (valore x freccia di
 // scrittura), dove e' spenta non si tocca nulla. Il primo token (pozzo dell'attenzione) resta com'e'.
@@ -582,17 +628,27 @@ static void spegni_feature(float *h, int n, int d, int pos0, void *ud) {
     free(I); free(V); free(acc);
 }
 
+static void lav_genera_pod(ArgGenera *a, int coppie);
 static void lav_genera(void *p) {
     ArgGenera *a = p;
-    float *v = NULL;
+    float *v = NULL, *dirs = NULL;
+    int coppie = a->na < a->nb ? a->na : a->nb;
+    if (a->remoto) { lav_genera_pod(a, coppie); goto fine; }
     if (!G.m) { errore_da_thread(TR(L"Nessun modello caricato.", L"No model loaded.")); goto fine; }
-    if (a->strato < 1) { errore_da_thread(TR(L"Lo steering si può fare dallo strato 1 in su.", L"Steering works from layer 1 up.")); goto fine; }
+    if (!a->dwarfstar && a->strato < 1) { errore_da_thread(TR(L"Lo steering si può fare dallo strato 1 in su.", L"Steering works from layer 1 up.")); goto fine; }
     int D = motore_n_embd(G.m);
     stato_da_thread(TR(L"Preparo il vettore…", L"Preparing the vector…"));
-    float nt = norma_tipica(a->strato);
+    float nt = a->aggiungi || (!a->iniziale && !a->spegni && !a->dwarfstar) ? norma_tipica(a->strato) : 0;
     v = malloc(sizeof(float) * D);
     wchar_t cosa[512];
-    if (!a->modo_ab) {
+    if (a->dwarfstar) {
+        if (!coppie) { errore_da_thread(TR(L"Il directional steering usa la differenza A−B: servono frasi in tutti e due i gruppi (scheda Confronta).", L"Directional steering uses the A−B difference: it needs sentences in both groups (Compare tab).")); goto fine; }
+        if (!(dirs = direzioni_dwarfstar(a, coppie))) {
+            errore_da_thread(TR(L"Non riesco a calcolare le direzioni. Controlla che A e B siano diversi e sotto i 512 token.",
+                                L"Could not compute the directions. Check that A and B differ and stay under 512 tokens."));
+            goto fine;
+        }
+    } else if (!a->modo_ab) {
         if (!prepara_sae(a->strato)) goto fine;
         if (a->feature < 0 || a->feature >= G.sae.d_sae) { errore_da_thread(TR(L"La feature va da 0 a %d.", L"Features go from 0 to %d."), G.sae.d_sae - 1); goto fine; }
         sae_direzione(&G.sae, a->feature, v);
@@ -603,35 +659,79 @@ static void lav_genera(void *p) {
     } else {
         if (!a->na || !a->nb) { errore_da_thread(TR(L"Per la differenza A−B servono frasi in tutti e due i gruppi (scheda Confronta).", L"The A−B difference needs sentences in both groups (Compare tab).")); goto fine; }
         float *ma = media_residual(a->a, a->na, a->strato), *mb = media_residual(a->b, a->nb, a->strato);
+        if (!ma || !mb) {
+            free(ma); free(mb);
+            errore_da_thread(TR(L"Controlla le frasi A e B. Massimo 512 token inclusi i marcatori di chat.",
+                                L"Check A and B. Maximum 512 tokens including chat markers."));
+            goto fine;
+        }
         double n2 = 0;
         for (int d = 0; d < D; d++) { v[d] = ma[d] - mb[d]; n2 += (double)v[d] * v[d]; }
         for (int d = 0; d < D; d++) v[d] /= (float)sqrt(n2 > 0 ? n2 : 1);
         free(ma); free(mb);
         swprintf(cosa, 512, TR(L"direzione A−B (%d contro %d frasi)", L"A−B direction (%d vs %d sentences)"), a->na, a->nb);
     }
-    Spegni sp = {a->feature, 0, 0, 0, 0, 0, NULL};
-    if (a->spegni) { float *dir = malloc(sizeof(float) * D); memcpy(dir, v, sizeof(float) * D); sp.dir = dir; }
-    for (int d = 0; d < D; d++) v[d] *= a->forza * nt;
+    Spegni sp = {.f = a->feature, .dir = v};
+    if (a->iniziale) {
+        if (!direzione_unitaria(v, D)) {
+            errore_da_thread(TR(L"Direzione nulla. Scegli un’altra feature o due gruppi diversi.",
+                                L"Zero direction. Choose another feature or two different groups."));
+            goto fine;
+        }
+    } else if (!a->spegni && !a->dwarfstar) {
+        for (int d = 0; d < D; d++) v[d] *= a->forza * nt;
+    }
     CtxPezzo c0 = {0}, c1 = {1};
+    motore_inizio(G.m, a->inizio);   // uguale nei due testi: la differenza resta solo lo steering
+    if (a->inizio) { su_pezzo(a->inizio, &c0); su_pezzo(a->inizio, &c1); }
     stato_da_thread(TR(L"Genero l'originale…", L"Generating the original…"));
     double t0 = adesso();
-    int n0 = motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c0, &G.ferma_lavoro);
+    int (*genera)(Motore *,const char *,int,const float *,int,float,uint32_t,float,MotorePezzo,void *,volatile int *) =
+        CAT[G.modello_caricato].chat_qwen3 ? motore_genera_qwen3 : motore_genera;
+    int n0 = genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c0, &G.ferma_lavoro);
     double t1 = adesso();
-    if (!G.ferma_lavoro) {
-        if (a->spegni) {
-            stato_da_thread(TR(L"Genero con la feature spenta…", L"Generating with the feature switched off…"));
-            motore_modifica(G.m, a->strato, spegni_feature, &sp);
-            motore_genera(G.m, a->prompt, a->strato, NULL, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
-            motore_modifica(G.m, a->strato, NULL, NULL);
-        } else {
-            stato_da_thread(TR(L"Genero con lo steering…", L"Generating with steering…"));
-            motore_genera(G.m, a->prompt, a->strato, v, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
-        }
+    int n1 = 0;
+    if (n0 >= 0 && !G.ferma_lavoro) {
+        stato_da_thread(TR(L"Genero la seconda risposta…", L"Generating the second response…"));
+        const float *somma = NULL;
+        if (a->dwarfstar) motore_dwarfstar(G.m, a->da, a->fino, dirs, a->forza, a->durata);
+        else if (a->aggiungi) motore_direzione(G.m, a->strato, v, MOTORE_SOMMA, a->forza * nt, a->durata);
+        else if (a->iniziale) motore_direzione(G.m, a->strato, v, MOTORE_PROIEZIONE, a->forza / 100, a->durata);
+        else if (a->spegni) motore_modifica(G.m, a->strato, spegni_feature, &sp);
+        else somma = v;
+        n1 = genera(G.m, a->prompt, a->strato, somma, a->max_tok, a->temp, a->seme, 1.15f, su_pezzo, &c1, &G.ferma_lavoro);
+        motore_modifica(G.m, a->strato, NULL, NULL);
+    }
+    motore_inizio(G.m, NULL);
+    if (n0 < 0 || n1 < 0) {
+        errore_da_thread(TR(L"Confronto interrotto. Verifica lo strato e la lunghezza del prompt.",
+                            L"Comparison interrupted. Check the layer and prompt length."));
+        goto fine;
     }
     wchar_t *info = malloc(sizeof(wchar_t) * 1024), f1[32], f2[32];
     swprintf(f1, 32, L"%+.2f", a->forza); virgola(f1);
     swprintf(f2, 32, L"%.1f", n0 > 0 ? n0 / (t1 - t0) : 0.0); virgola(f2);
-    if (a->spegni)
+    wchar_t cala[64];
+    if (a->durata) swprintf(cala, 64, TR(L"fade %d token", L"fade %d tokens"), a->durata);
+    else wcscpy(cala, TR(L"costante", L"constant"));
+    const wchar_t *con_inizio = a->inizio ? TR(L" · inject nei due testi", L" · inject in both texts") : L"";
+    if (a->dwarfstar) {
+        swprintf(f1, 32, L"%.5g", a->forza); virgola(f1);
+        swprintf(info, 1024, TR(L"Directional steering · strati %d-%d · A−B (%d %ls) · forza %ls, %ls · %d token generati a destra%ls",
+                                L"Directional steering · layers %d-%d · A−B (%d %ls) · strength %ls, %ls · %d tokens generated on the right%ls"),
+                 a->da, a->fino, coppie, coppie==1 ? TR(L"coppia",L"pair") : TR(L"coppie",L"pairs"), f1, cala, n1, con_inizio);
+    } else if (a->aggiungi) {
+        swprintf(f1, 32, L"%.5g", a->forza); virgola(f1);
+        swprintf(info, 1024, TR(L"Strato %d · %ls · aggiunta con forza %ls, %ls · %d token generati a destra%ls",
+                                L"Layer %d · %ls · added at strength %ls, %ls · %d tokens generated on the right%ls"),
+                 a->strato, cosa, f1, cala, n1, con_inizio);
+    } else if (a->iniziale) {
+        swprintf(f1, 32, L"%.5g", fabsf(a->forza)); virgola(f1);
+        const wchar_t *azione = a->forza < 0 ? TR(L"amplificazione", L"boost") : TR(L"attenuazione", L"reduction");
+        swprintf(info, 1024, TR(L"Strato %d · %ls · %ls iniziale %ls%%, %ls · %d token generati a destra",
+                                L"Layer %d · %ls · initial %ls %ls%%, %ls · %d tokens generated on the right"),
+                 a->strato, cosa, azione, f1, cala, n1);
+    } else if (a->spegni)
         swprintf(info, 1024, TR(L"Strato %d · %ls spenta · era accesa su %d di %d token del prompt e su %d di %d token scritti%ls · %ls token al secondo",
                                 L"Layer %d · %ls switched off · it fired on %d of %d prompt tokens and %d of %d written tokens%ls · %ls tokens per second"),
                  a->strato, cosa, sp.prompt_on, sp.prompt_tok, sp.gen_on, sp.gen_tok,
@@ -639,9 +739,8 @@ static void lav_genera(void *p) {
     else swprintf(info, 1024, TR(L"Strato %d · %ls · forza %ls (= %.0f su una lunghezza tipica di %.0f) · %ls token al secondo", L"Layer %d · %ls · strength %ls (= %.0f on a typical length of %.0f) · %ls tokens per second"),
              a->strato, cosa, f1, fabsf(a->forza) * nt, nt, f2);
     PostMessageW(G.win, WM_FINE_GENERA, 0, (LPARAM)info);
-    free((void *)sp.dir);
 fine:
-    free(v); free(a->prompt);
+    free(v); free(dirs); free(a->inizio); free(a->prompt);
     for (int i = 0; i < a->na; i++) free(a->a[i]);
     for (int i = 0; i < a->nb; i++) free(a->b[i]);
     free(a->a); free(a->b); free(a);
@@ -1575,8 +1674,8 @@ static void scegli_feature(int f) {
 
 // ================================================================== schede colorate
 // Navigazione comune alle cinque viste.
-static const wchar_t *NOMI_SCHEDE_IT[] = {L"Cosa si accende", L"Confronta", L"Steering", L"Esplora feature", L"Token Explorer"};
-static const wchar_t *NOMI_SCHEDE_EN[] = {L"What lights up", L"Compare", L"Steering", L"Explore features", L"Token Explorer"};
+static const wchar_t *NOMI_SCHEDE_IT[] = {L"Cosa si accende", L"Confronta", L"Directional steering", L"Esplora feature", L"Token Explorer"};
+static const wchar_t *NOMI_SCHEDE_EN[] = {L"What lights up", L"Compare", L"Directional steering", L"Explore features", L"Token Explorer"};
 #define NOMI_SCHEDE (pt_inglese ? NOMI_SCHEDE_EN : NOMI_SCHEDE_IT)
 
 #define N_SCHEDE ((int)(sizeof NOMI_SCHEDE_IT / sizeof NOMI_SCHEDE_IT[0]))
@@ -1725,6 +1824,7 @@ static void riempi_modelli(void) {
 
 static void disponi(void);
 static void x_tasti(int pronto);
+static int x_remoto(void);
 static void aggiorna_tasti(void) {
     int occ = G.occupato != 0, dl = G.scaricando != 0;
     int in_coda = G.modello_in_coda >= 0;
@@ -1733,7 +1833,8 @@ static void aggiorna_tasti(void) {
     int pronto = G.modello_scelto && !occ && G.m && G.modello == G.modello_caricato;
     x_tasti(pronto);
     EnableWindow(G.analizza, pronto);
-    EnableWindow(G.confronta, pronto); EnableWindow(G.genera, pronto);
+    EnableWindow(G.confronta, pronto); EnableWindow(G.genera, x_remoto() ? !occ && !G.classico : pronto);
+    EnableWindow(G.pulisci_st, !occ && (GetWindowTextLengthW(G.orig) || GetWindowTextLengthW(G.mod)));
     EnableWindow(G.indice_bt, pronto);
     int fermabile = occ && (lavoro_attivo == lav_confronta || lavoro_attivo == lav_genera ||
                             lavoro_attivo == lav_indice || lavoro_attivo == lav_nome || lavoro_attivo == lav_web || lavoro_attivo == lav_importa);
@@ -1762,11 +1863,12 @@ static HWND crea(const wchar_t *cls, const wchar_t *t, DWORD stile, DWORD ex, in
 }
 static HWND etichetta_statica(const wchar_t *t, int pagina) { return crea(L"STATIC", t, SS_LEFT | SS_CENTERIMAGE, 0, -1, pagina); }
 
-static HWND lbl_quante, lbl_a, lbl_b, lbl_q2, lbl_prompt, lbl_forza, lbl_ntok, lbl_temp, lbl_seme, lbl_orig, lbl_mod,
+static HWND lbl_quante, lbl_a, lbl_b, lbl_q2, lbl_prompt, lbl_feat3, lbl_forza, lbl_durata, lbl_strati, lbl_trattino, lbl_inizio, lbl_ntok, lbl_temp, lbl_seme, lbl_orig, lbl_mod,
             lbl_feat4, lbl_et, lbl_sugg, lbl_tutte, lbl_modello, lbl_strato, lbl_corpus;
 
 static void cambia_modello(int mod);
 #include "esplora_token.h"
+#include "steering_remoto.h"
 
 #define ESEMPIO_A TR(L"Sono frustrato, non funziona niente.\r\nHo provato mille volte e continua a darmi errore, basta!\r\nChe nervi, ancora questa stampante bloccata.\r\nI'm so frustrated, nothing works and I've tried everything.\r\nUgh, it crashed again for the third time today.", L"I'm so frustrated, nothing works and I've tried everything.\r\nI tried a thousand times and it keeps failing, enough!\r\nUgh, the printer is jammed again.\r\nThis is driving me crazy, it never works.\r\nUgh, it crashed again for the third time today.")
 #define ESEMPIO_B TR(L"Sono tranquillo, funziona tutto.\r\nHo provato una volta ed e' andato subito, perfetto.\r\nChe bello, la stampante ha stampato al primo colpo.\r\nI'm calm, everything works and I'm happy with it.\r\nIt ran smoothly again for the third time today.", L"I'm calm, everything works and I'm happy with it.\r\nI tried once and it worked right away, perfect.\r\nGreat, the printer printed on the first try.\r\nThis is so relaxing, it always works.\r\nIt ran smoothly again for the third time today.")
@@ -1821,22 +1923,53 @@ static void crea_controlli(void) {
     // 3. steering
     lbl_prompt = etichetta_statica(L"Prompt", 2);
     G.prompt = crea(L"EDIT", TR(L"Oggi in pescheria ho visto", L"Today at the fish market I saw"), ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_PROMPT, 2);
-    G.modo_f = crea(L"BUTTON", TR(L"Feature dello SAE", L"SAE feature"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_MODO_F, 2);
+    lbl_inizio = etichetta_statica(L"Inject", 2);
+    G.inizio = crea(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, ID_INIZIO, 2);
+    SendMessageW(G.inizio, EM_SETCUEBANNER, TRUE, (LPARAM)TR(L"Come comincia la risposta (facoltativo)", L"How the answer starts (optional)"));
+    SendMessageW(G.inizio, EM_SETLIMITTEXT, 500, 0);
+    lbl_strati = etichetta_statica(TR(L"Strati", L"Layers"), 2);
+    G.strato_da = crea(L"EDIT", L"", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_STRATO_DA, 2);
+    lbl_trattino = etichetta_statica(L"–", 2);
+    G.strato_a = crea(L"EDIT", L"", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_STRATO_A, 2);
+    SendMessageW(G.strato_da, EM_SETLIMITTEXT, 3, 0); SendMessageW(G.strato_a, EM_SETLIMITTEXT, 3, 0);
+    lbl_feat3 = etichetta_statica(L"Feature", 2);
     G.feat3 = crea(L"EDIT", L"1790", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FEAT3, 2);
-    G.modo_ab = crea(L"BUTTON", TR(L"Differenza A−B (scheda Confronta)", L"A−B difference (Compare tab)"), BS_AUTORADIOBUTTON, 0, ID_MODO_AB, 2);
-    G.modo_sp = crea(L"BUTTON", TR(L"Spegni la feature (solo dove si accende)", L"Switch the feature off (only where it fires)"), BS_AUTORADIOBUTTON, 0, ID_MODO_SP, 2);
-    SendMessageW(G.modo_f, BM_SETCHECK, BST_CHECKED, 0);
-    lbl_forza = etichetta_statica(TR(L"Forza (× lunghezza tipica)", L"Strength (× typical length)"), 2);
-    G.forza = crea(L"EDIT", TR(L"0,3", L"0.3"), WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
+    G.da_gruppi = crea(L"BUTTON", TR(L"Gruppi A−B", L"Groups A−B"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_DA_GRUPPI, 2);
+    G.da_feature = crea(L"BUTTON", L"Feature", BS_AUTORADIOBUTTON, 0, ID_DA_FEATURE, 2);
+    SendMessageW(G.da_gruppi, BM_SETCHECK, BST_CHECKED, 0);
+    G.aggiungi_st = crea(L"BUTTON", TR(L"Aggiungi", L"Add"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, ID_AGGIUNGI_ST, 2);
+    G.attenua_st = crea(L"BUTTON", TR(L"Attenua", L"Reduce"), BS_AUTORADIOBUTTON, 0, ID_ATTENUA_ST, 2);
+    SendMessageW(G.aggiungi_st, BM_SETCHECK, BST_CHECKED, 0);
+    wcscpy(G.forze_st[ST_AGGIUNGI], TR(L"0,5", L"0.5"));
+    wcscpy(G.forze_st[ST_ATTENUA], L"65");
+    wcscpy(G.forze_st[ST_CONTINUA], TR(L"0,3", L"0.3"));
+    wcscpy(G.forze_st[ST_FASCIA], TR(L"0,65", L"0.65"));
+    lbl_forza = etichetta_statica(TR(L"Forza", L"Strength"), 2);
+    G.forza = crea(L"EDIT", G.forze_st[ST_AGGIUNGI], WS_GROUP | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_FORZA, 2);
+    SendMessageW(G.forza, EM_SETLIMITTEXT, 15, 0);
+    G.guida_st = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, -1, 2);
+    { wchar_t d[8]; swprintf(d, 8, L"%d", DURATA_ST);
+      G.durata = crea(L"EDIT", d, ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_DURATA, 2); }
+    SendMessageW(G.durata, EM_SETLIMITTEXT, 3, 0);
+    lbl_durata = etichetta_statica(TR(L"token", L"tokens"), 2);
+    G.opzioni_bt = crea(L"BUTTON", TR(L"Opzioni  ▾", L"Options  ▾"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_OPZIONI_ST, 2);
+    G.tipo_st = crea(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, ID_TIPO_ST, 2);
+    SendMessageW(G.tipo_st, CB_ADDSTRING, 0, (LPARAM)TR(L"Steering iniziale", L"Initial steering"));
+    SendMessageW(G.tipo_st, CB_ADDSTRING, 0, (LPARAM)TR(L"Aggiunta continua", L"Constant addition"));
+    SendMessageW(G.tipo_st, CB_ADDSTRING, 0, (LPARAM)TR(L"Spegni la feature", L"Switch off feature"));
+    SendMessageW(G.tipo_st, CB_ADDSTRING, 0, (LPARAM)L"DwarfStar");
+    SendMessageW(G.tipo_st, CB_SETCURSEL, ST_DWARFSTAR, 0);   // gli altri modi restano solo da riga di comando
+    G.modo_ab = crea(L"BUTTON", TR(L"Usa A−B da Confronta", L"Use A−B from Compare"), BS_AUTOCHECKBOX | WS_TABSTOP, 0, ID_MODO_AB, 2);
     lbl_ntok = etichetta_statica(TR(L"Token", L"Tokens"), 2);
-    G.ntok = crea(L"EDIT", L"40", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_NTOK, 2);
+    G.ntok = crea(L"EDIT", L"200", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_NTOK, 2);
     lbl_temp = etichetta_statica(TR(L"Temperatura", L"Temperature"), 2);
     G.temp = crea(L"EDIT", L"0", WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_TEMP, 2);
     lbl_seme = etichetta_statica(TR(L"Seme", L"Seed"), 2);
     G.seme = crea(L"EDIT", L"0", ES_NUMBER | WS_TABSTOP | ES_CENTER, WS_EX_CLIENTEDGE, ID_SEME, 2);
     G.genera = crea(L"BUTTON", TR(L"Genera", L"Generate"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_GENERA, 2);
+    G.pulisci_st = crea(L"BUTTON", TR(L"Pulisci risultati", L"Clear results"), BS_PUSHBUTTON | WS_TABSTOP | WS_DISABLED, 0, ID_PULISCI_ST, 2);
     G.ferma = crea(L"BUTTON", TR(L"Ferma", L"Stop"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_FERMA, -1);
-    G.impostazioni = crea(L"BUTTON", TR(L"Impostazioni  ▾", L"Settings  ▾"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_IMPOSTAZIONI, -1);
+    G.impostazioni = crea(L"BUTTON", TR(L"Impostazioni", L"Settings"), BS_PUSHBUTTON | WS_TABSTOP, 0, ID_IMPOSTAZIONI, -1);
     G.info3 = crea(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 0, ID_INFO3, 2);
     lbl_orig = etichetta_statica(TR(L"Originale", L"Original"), 2);
     lbl_mod = etichetta_statica(TR(L"Con steering", L"With steering"), 2);
@@ -1875,6 +2008,8 @@ static void metti(HWND h, int x, int y, int w, int hh) {
     SetWindowPos(h, NULL, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
+static int durata_visibile(void);
+#include "server_ui.h"
 #include "interfaccia.h"
 
 static void aggiorna_esplora(void);
@@ -1892,6 +2027,7 @@ static void mostra_pagina(int p) {
     }
     if (p == 3 && !G.occupato && !G.prova && !G.es4.titolo[0]) aggiorna_esplora();
     aggiorna_tasti();
+    disponi();   // il giro qui sopra rimostra anche i comandi che la scheda tiene nascosti
 }
 
 // ------------------------------------------------------------------ azioni
@@ -1916,25 +2052,201 @@ static void azione_confronta(void) {
     if (!a->na || !a->nb) { stato(TR(L"Servono frasi in tutti e due i gruppi (una per riga).", L"Both groups need sentences (one per line).")); free(a->a); free(a->b); free(a); return; }
     if (!avvia(lav_confronta, a)) { for (int i = 0; i < a->na; i++) free(a->a[i]); for (int i = 0; i < a->nb; i++) free(a->b[i]); free(a->a); free(a->b); free(a); }
 }
+static int tipo_steering(void) { return (int)SendMessageW(G.tipo_st, CB_GETCURSEL, 0, 0); }
+
+static int operazione_st(void) {
+    int tipo = tipo_steering();
+    if (tipo == ST_SPEGNI) return ST_SPENTA;
+    if (tipo == ST_SOMMA) return ST_CONTINUA;
+    if (tipo == ST_DWARFSTAR) return ST_FASCIA;
+    return IsDlgButtonChecked(G.win, ID_ATTENUA_ST) == BST_CHECKED ? ST_ATTENUA : ST_AGGIUNGI;
+}
+
+// La casella dei token del decadimento sta dentro la frase: «A zero in [12] token».
+static int durata_visibile(void) {
+    int tipo = tipo_steering();
+    return (tipo == ST_INIZIALE || tipo == ST_DWARFSTAR) && numero(G.forza, 0) != 0;
+}
+// La fascia del vettore pubblicato da antirez (16-23 su 40), in proporzione agli strati del modello.
+static void fascia_predefinita(void) {
+    if (x_remoto()) return;   // la larghezza del modello la dice il server
+    int n = CAT[G.modello].strati;
+    if (G.strati_fascia == n) return;
+    G.strati_fascia = n;
+    wchar_t b[8];
+    swprintf(b, 8, L"%d", (int)lround(n * 16 / 40.0)); SetWindowTextW(G.strato_da, b);
+    swprintf(b, 8, L"%d", (int)lround(n * 23 / 40.0)); SetWindowTextW(G.strato_a, b);
+}
+static int durata_steering(void) {
+    int d = (int)numero(G.durata, DURATA_ST);
+    // 0 = forza costante, come senza --dir-steering-fade
+    return d < 0 ? 0 : d > DURATA_MAX ? DURATA_MAX : d;
+}
+
+static void guida_steering(void) {
+    if (!G.guida_st || !G.durata) return;
+    int tipo = tipo_steering();
+    double f = numero(G.forza, 0);
+    SetWindowTextW(lbl_durata, numero(G.durata, 1) == 0 ? TR(L"= costante", L"= constant") : TR(L"token", L"tokens"));
+    if (durata_visibile())
+        SetWindowTextW(G.guida_st, operazione_st() == ST_ATTENUA && f < 0 ?
+            TR(L"Amplifica per", L"Boost for") : !G.classico ? L"Fade" : TR(L"A zero in", L"Fades over"));
+    else SetWindowTextW(G.guida_st, tipo == ST_SPEGNI ? TR(L"Spegne la feature solo quando è attiva.", L"Switches off the feature only where it fires.") :
+        tipo == ST_SOMMA ? TR(L"Aggiunge il vettore a ogni token.", L"Adds the vector to every token.") :
+        TR(L"Nessun intervento", L"No intervention"));
+}
+
+// Prima di generare, la riga del riepilogo dice da dove viene la direzione.
+static int info_suggerita;
+static void suggerimento_steering(void) {
+    if (G.classico || (GetWindowTextLengthW(G.info3) && !info_suggerita)) return;
+    info_suggerita = 1;
+    SetWindowTextW(G.info3, x_remoto() && !X.collegato ?
+        TR(L"Genera collega il server da solo. La prima volta carica il modello e servono alcuni minuti.",
+           L"Generate connects to the server by itself. The first time it loads the model and takes a few minutes.") :
+        tipo_steering() == ST_DWARFSTAR ?
+        TR(L"Toglie dal modello ciò che distingue il gruppo A dal gruppo B della scheda Confronta.",
+           L"Removes from the model what sets group A apart from group B in the Compare tab.") :
+        TR(L"Aggiunge al modello una feature dello SAE, allo strato scelto in alto.",
+           L"Adds one SAE feature to the model, at the layer chosen above."));
+}
+// I due tasti della scheda: gruppi A−B (toglie, su una fascia) o una feature dello SAE (aggiunge, su uno strato).
+static void scegli_direzione(int feature) {
+    CheckRadioButton(G.win, ID_DA_GRUPPI, ID_DA_FEATURE, feature ? ID_DA_FEATURE : ID_DA_GRUPPI);
+    if (feature) {
+        CheckRadioButton(G.win, ID_AGGIUNGI_ST, ID_ATTENUA_ST, ID_AGGIUNGI_ST);
+        SendMessageW(G.modo_ab, BM_SETCHECK, BST_UNCHECKED, 0);
+    }
+    SendMessageW(G.tipo_st, CB_SETCURSEL, feature ? ST_INIZIALE : ST_DWARFSTAR, 0);
+}
+
+static void opzioni_steering(int cambio_tipo);
+// Cambio fra modello sul PC e Pod: sul server non c'è uno SAE, quindi restano i gruppi A−B.
+static void steering_sorgente(void) {
+    if (G.classico || !G.da_feature) return;
+    if (x_remoto()) scegli_direzione(0);
+    EnableWindow(G.da_feature, !x_remoto());
+    G.strati_fascia = 0;
+    if (x_remoto()) { SetWindowTextW(G.strato_da, L""); SetWindowTextW(G.strato_a, L""); }
+    opzioni_steering(1);
+}
+static void opzioni_steering(int cambio_tipo) {
+    int tipo = tipo_steering(), sp = tipo == ST_SPEGNI, ds = tipo == ST_DWARFSTAR;
+    if (sp) SendMessageW(G.modo_ab, BM_SETCHECK, BST_UNCHECKED, 0);
+    if (ds) { SendMessageW(G.modo_ab, BM_SETCHECK, BST_CHECKED, 0); fascia_predefinita(); }
+    suggerimento_steering();
+    SetWindowTextW(lbl_ntok, !G.classico ? TR(L"Lunghezza", L"Length") : TR(L"Token", L"Tokens"));
+    int ab = SendMessageW(G.modo_ab, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(G.modo_ab, !sp && !ds);
+    EnableWindow(G.feat3, !ab);
+    EnableWindow(G.forza, !sp);
+    int op = operazione_st();
+    SetWindowTextW(lbl_forza, op == ST_ATTENUA ? TR(L"Forza (%)", L"Strength (%)") : TR(L"Forza", L"Strength"));
+    if (cambio_tipo && op != G.precedente_st) {
+        if (G.precedente_st != ST_SPENTA)
+            GetWindowTextW(G.forza, G.forze_st[G.precedente_st], 16);
+        G.precedente_st = op;
+        SetWindowTextW(G.forza, sp ? L"" : G.forze_st[op]);
+    }
+    SetWindowTextW(G.opzioni_bt, G.opzioni_st ? TR(L"Opzioni  ▴", L"Options  ▴") : TR(L"Opzioni  ▾", L"Options  ▾"));
+    guida_steering();
+    disponi();
+}
+
+static int leggi_forza(float *valore) {
+    wchar_t b[32], *fine;
+    GetWindowTextW(G.forza, b, 32);
+    for (wchar_t *p = b; *p; p++) if (*p == L',') *p = L'.';
+    double x = wcstod(b, &fine);
+    if (fine == b || !isfinite(x) || !isfinite((float)x)) return 0;
+    while (iswspace(*fine)) fine++;
+    if (*fine || (operazione_st() == ST_ATTENUA && fabs(x) > 100)) return 0;
+    if (operazione_st() == ST_AGGIUNGI && (x < 0 || x > 1)) return 0;
+    if (operazione_st() == ST_FASCIA && (x < -0.5 || x > 1)) return 0;   // sotto lo zero la fascia si moltiplica strato dopo strato
+    *valore = (float)x;
+    return 1;
+}
+
+static void pulisci_risultati_steering(void) {
+    SetWindowTextW(G.orig, L"");
+    SetWindowTextW(G.mod, L"");
+    SetWindowTextW(G.info3, L"");
+    SetWindowTextW(lbl_mod, TR(L"Con steering", L"With steering"));
+    SetWindowTextW(lbl_orig, TR(L"Originale", L"Original"));
+    suggerimento_steering();
+    EnableWindow(G.pulisci_st, FALSE);
+}
+
 static void azione_genera(void) {
     ArgGenera *a = calloc(1, sizeof *a);
     a->prompt = testo_u8(G.prompt);
     if (!*a->prompt) { stato(TR(L"Scrivi un prompt.", L"Write a prompt.")); free(a->prompt); free(a); return; }
     a->strato = G.strato; a->modo_ab = SendMessageW(G.modo_ab, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    a->spegni = SendMessageW(G.modo_sp, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    a->feature = (int)numero(G.feat3, 0); a->forza = (float)numero(G.forza, 0.3);
+    a->spegni = tipo_steering() == ST_SPEGNI;
+    a->iniziale = tipo_steering() == ST_INIZIALE;
+    a->aggiungi = operazione_st() == ST_AGGIUNGI;
+    a->feature = (int)numero(G.feat3, 0);
+    if (!a->spegni && !leggi_forza(&a->forza)) {
+        stato(a->aggiungi ? TR(L"Per aggiungere usa una forza tra 0 e 1, per esempio 0,5.",
+                               L"To add, use a strength between 0 and 1, for example 0.5.")
+              : operazione_st() == ST_FASCIA ? TR(L"Forza da −0,5 a 1, per esempio 0,65. Positiva toglie la direzione, negativa la rinforza.",
+                                                  L"Strength from −0.5 to 1, for example 0.65. Positive removes the direction, negative boosts it.")
+              : a->iniziale ? TR(L"Forza da −100 a 100. Un valore positivo attenua, uno negativo amplifica.",
+                               L"Strength from −100 to 100. Positive reduces, negative boosts.")
+                          : TR(L"Inserisci un numero per la forza.", L"Enter a number for strength."));
+        SetFocus(G.forza); free(a->prompt); free(a);
+        if (G.prova) SetTimer(G.win, 1, 600, NULL);
+        return;
+    }
     a->max_tok = (int)numero(G.ntok, 40); if (a->max_tok < 1) a->max_tok = 1; if (a->max_tok > 500) a->max_tok = 500;
+    a->durata = durata_steering();
+    if (tipo_steering() == ST_DWARFSTAR) {
+        fascia_predefinita();
+        int ultimo = x_remoto() ? 511 : motore_n_strati(G.m) - 1;
+        a->dwarfstar = 1; a->da = (int)numero(G.strato_da, -1); a->fino = (int)numero(G.strato_a, -1);
+        int automatico = x_remoto() && a->da < 0 && a->fino < 0;   // campi vuoti: la fascia la propone il server
+        if (!automatico && (a->da < 0 || a->fino < a->da || a->fino > ultimo)) {
+            wchar_t msg[160]; swprintf(msg, 160, TR(L"Strati da 0 a %d, il primo non oltre il secondo.", L"Layers from 0 to %d, the first not above the second."), ultimo);
+            stato(msg); SetFocus(G.strato_da); free(a->prompt); free(a);
+            if (G.prova) SetTimer(G.win, 1, 600, NULL);
+            return;
+        }
+    }
+    if (!G.classico) {
+        a->inizio = testo_u8(G.inizio);
+        if (!*a->inizio) { free(a->inizio); a->inizio = NULL; }
+    }
     a->temp = (float)numero(G.temp, 0); a->seme = (uint32_t)numero(G.seme, 0);
     if (a->modo_ab) {
         char *ta = testo_u8(G.gruppo_a), *tb = testo_u8(G.gruppo_b);
         a->a = righe_di(ta, &a->na); a->b = righe_di(tb, &a->nb); free(ta); free(tb);
     }
-    wchar_t *p = W(a->prompt);
+    if (a->dwarfstar && a->na != a->nb) {
+        stato(TR(L"Gruppi diversi (A %d, B %d). Usa lo stesso numero di frasi per creare le coppie.",
+                 L"Different group sizes (A %d, B %d). Use equal numbers of prompts to form pairs."), a->na, a->nb);
+        for (int i=0;i<a->na;i++) free(a->a[i]);
+        for (int i=0;i<a->nb;i++) free(a->b[i]);
+        free(a->a); free(a->b); free(a->inizio); free(a->prompt); free(a);
+        if (G.prova) SetTimer(G.win,1,600,NULL);
+        return;
+    }
+    a->remoto = x_remoto() && a->dwarfstar;
+    a->server = *server_attivo();
+    if (a->remoto && !ssh_valido(&a->server)) {
+        stato(TR(L"Controlla il profilo SSH.", L"Check the SSH profile.")); SetFocus(X.host);
+        for (int i = 0; i < a->na; i++) free(a->a[i]);
+        for (int i = 0; i < a->nb; i++) free(a->b[i]);
+        free(a->a); free(a->b); free(a->inizio); free(a->prompt); free(a); return;
+    }
+    wchar_t *p = W(a->remoto || CAT[G.modello_caricato].chat_qwen3 ? "" : a->prompt);
+    EnableWindow(G.pulisci_st, FALSE);
     SetWindowTextW(G.orig, p); SetWindowTextW(G.mod, p); free(p);
     SetWindowTextW(G.info3, L"");
+    info_suggerita = 0;
     G.ultimo_spegni = a->spegni;
+    SetWindowTextW(lbl_orig, a->inizio ? TR(L"Originale, con lo stesso inject", L"Original, with the same inject") : TR(L"Originale", L"Original"));
     SetWindowTextW(lbl_mod, a->spegni ? TR(L"Con la feature spenta", L"With the feature off") : TR(L"Con steering", L"With steering"));
-    if (!avvia(lav_genera, a)) { free(a->prompt); free(a->a); free(a->b); free(a); }
+    if (!avvia(lav_genera, a)) { free(a->inizio); free(a->prompt); free(a->a); free(a->b); free(a); }
 }
 static void svuota_suggerimenti(void) {
     SendMessageW(G.sugg, LVM_DELETEALLITEMS, 0, 0);
@@ -2115,7 +2427,7 @@ static void azzera_risultati(void) {
     SetWindowTextW(G.estendi, TR(L"Mostra tutte", L"Show all"));
     EnableWindow(G.estendi, FALSE);
     EnableWindow(G.quante, TRUE);
-    SetWindowTextW(G.info3, L""); SetWindowTextW(G.orig, L""); SetWindowTextW(G.mod, L"");
+    pulisci_risultati_steering();
     SetWindowTextW(G.etichetta, L"");
     indice_libera(G.ix); G.ix = NULL;
     aggiorna_esplora();
@@ -2243,7 +2555,7 @@ static void cambia_lingua(void) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
     wchar_t cmd[MAX_PATH+96];
-    swprintf(cmd,MAX_PATH+96,L"\"%ls\" %ls",exe,G.pagina!=4?L"":x_remoto()?L"--mistral":L"--token-explorer");
+    swprintf(cmd,MAX_PATH+96,L"\"%ls\" %ls",exe,G.pagina==2?x_remoto()?L"--steering --pod":L"--steering":G.pagina!=4?L"":x_remoto()?L"--mistral":L"--token-explorer");
     if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         DestroyWindow(G.win);
@@ -2279,7 +2591,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int edit=!lstrcmpiW(cls,L"Edit");
         COLORREF fond=edit?CAMPO:c==G.stato?TELA:CARTA;
         COLORREF fg=INCHIOSTRO;
-        if(c==G.stato||c==G.info3||c==X.guida||c==lbl_strato||c==lbl_modello) fg=SECONDARIO;
+        if(c==G.stato||c==G.info3||c==G.guida_st||c==X.guida||c==lbl_strato||c==lbl_modello) fg=SECONDARIO;
         if(c==lbl_a||c==lbl_orig||c==X.valore[MIN_A]) fg=INDACO;
         if(c==X.live||c==lbl_b||c==lbl_mod||c==X.valore[MIN_B]) fg=MENTA;
         SetTextColor(dc,fg); SetBkColor(dc,fond);
@@ -2388,12 +2700,20 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_LINGUA: cambia_lingua(); return 0;
         case ID_FERMA:
             G.ferma_lavoro = 1;
+            if (pod_in_collegamento) InterlockedExchange(&X.ds.annulla, 1);
             EnableWindow(G.ferma, FALSE);
             stato(TR(L"Interruzione in corso…", L"Stopping…"));
             return 0;
         case ID_ANALIZZA: azione_analizza(); return 0;
         case ID_CONFRONTA: azione_confronta(); return 0;
         case ID_GENERA: azione_genera(); return 0;
+        case ID_PULISCI_ST:
+            if (cod == BN_CLICKED && !G.occupato) {
+                SetFocus(G.prompt);
+                pulisci_risultati_steering();
+                stato(TR(L"Risultati cancellati.", L"Results cleared."));
+            }
+            return 0;
         case ID_INDICE: {
             if (!avvia(lav_indice, (void *)(intptr_t)G.strato)) return 0;
             return 0;
@@ -2402,11 +2722,32 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_MOSTRA: { int f = (int)numero(G.feat4, 0); G.feat_sel = f; azione_mostra(f); return 0; }
         case ID_SALVA: azione_salva(); return 0;
         case ID_NOMINA: azione_nomina(); return 0;
-        case ID_MODO_F: case ID_MODO_AB: case ID_MODO_SP: {
-            int sp = SendMessageW(G.modo_sp, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            EnableWindow(G.forza, !sp); EnableWindow(lbl_forza, !sp);
+        case ID_OPZIONI_ST:
+            if (cod == BN_CLICKED) { G.opzioni_st = !G.opzioni_st; opzioni_steering(0); }
             return 0;
-        }
+        case ID_DA_GRUPPI: case ID_DA_FEATURE:
+            if (cod == BN_CLICKED) { scegli_direzione(id == ID_DA_FEATURE); opzioni_steering(1); }
+            return 0;
+        case ID_AGGIUNGI_ST: case ID_ATTENUA_ST:
+            if (cod == BN_CLICKED) opzioni_steering(1);
+            return 0;
+        case ID_TIPO_ST:
+            if (cod == CBN_SELCHANGE) opzioni_steering(1);
+            return 0;
+        case ID_MODO_AB:
+            if (cod == BN_CLICKED) opzioni_steering(0);
+            return 0;
+        case ID_FORZA:
+            if (cod == EN_CHANGE) { guida_steering(); if (G.pagina == 2) disponi(); }
+            return 0;
+        case ID_DURATA:
+            if (cod == EN_CHANGE) guida_steering();
+            // fuori dai limiti: uscendo dalla casella si vede il valore usato davvero
+            if (cod == EN_KILLFOCUS) {
+                wchar_t d[8]; swprintf(d, 8, L"%d", durata_steering());
+                SetWindowTextW(G.durata, d);
+            }
+            return 0;
         case ID_ESTENDI:
             if (G.tok_sel >= 0) G.tok_sel = -1;
             else G.frase_intera = !G.frase_intera;
@@ -2503,7 +2844,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const char *e = etichetta_di(c->strato, r->f); wchar_t *we = W(e ? e : "");
             lv_riga(G.lista2, i, r->f, 6, a, r->lato ? TR(L"più in B", L"more in B") : TR(L"più in A", L"more in A"), d, x, y, we); free(we);
         }
-        stato(TR(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", L"Comparison done at layer %d: on top the features that fire more in A, below those that fire more in B."), c->strato);
+        if (CAT[G.modello_caricato].chat_qwen3)
+            stato(TR(L"Strato %d · Ultima posizione prima della risposta · SAE del modello Base.",
+                     L"Layer %d · Last position before the reply · Base model SAE."), c->strato);
+        else stato(TR(L"Confronto fatto allo strato %d: in alto le feature più accese in A, sotto quelle più accese in B.", L"Comparison done at layer %d: on top the features that fire more in A, below those that fire more in B."), c->strato);
         free(c->r); free(c);
         prova_fine();
         return 0;
@@ -2520,6 +2864,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         free(u); free(t);
         return 0;
     }
+    case WM_POD: pod_messaggio((int)wp, lp); return 0;
     case WM_FINE_GENERA:
         SetWindowTextW(G.info3, (wchar_t *)lp); free((void *)lp);
         stato(G.ferma_lavoro ? TR(L"Generazione fermata.", L"Generation stopped.") :
@@ -2571,7 +2916,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (strato_in_coda >= 0 && !G.ferma_download && strato_in_coda == G.strato) scarica_se_manca();
         return 0;
     case WM_CLOSE:
-        if (!X.busy) { ds_chiudi(&X.ds); motore_chiudi(X.extra); X.extra = NULL; }
+        if (!X.busy && !G.occupato) { ds_chiudi(&X.ds); motore_chiudi(X.extra); X.extra = NULL; }
         G.ferma_download = 1; G.ferma_lavoro = 1;
         DestroyWindow(h);
         return 0;
@@ -2591,10 +2936,18 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     for (int i = 1; i + 1 < argc; i++)
         if (!wcscmp(argv[i], L"--lingua")) { G.lingua_forzata = 1; pt_inglese = !wcscmp(argv[i + 1], L"en"); }
     configura();
-    int carica_subito = 0, apri_token = 0, apri_mistral = 0;
-    int prova_w = 0, prova_h = 0;
+    wchar_t file_ssh[MAX_PATH];
+    ssh_predefiniti(&profili_ssh);
+    if(ssh_file(file_ssh))ssh_carica(&profili_ssh,file_ssh);
+    int carica_subito = 0, apri_token = 0, apri_mistral = 0, apri_steering = 0;
+    int prova_w = 0, prova_h = 0, attenua = 0, pod = 0;
+    const wchar_t *limite_token = NULL, *decadimento = NULL, *strati = NULL, *inizio = NULL, *gruppi[2] = {NULL,NULL};
     for (int i = 1; i < argc; i++)
         if (!wcscmp(argv[i], L"--token-explorer")) apri_token = 1;
+        else if (!wcscmp(argv[i], L"--steering")) apri_steering = 1;
+        else if (!wcscmp(argv[i], L"--attenua")) attenua = 1;
+        else if (!wcscmp(argv[i], L"--classico")) G.classico = 1;
+        else if (!wcscmp(argv[i], L"--pod")) pod = apri_steering = 1;
         else if (!wcscmp(argv[i], L"--mistral")) apri_mistral = apri_token = 1;
     for (int i = 1; i + 1 < argc; i++) {
         if (!wcscmp(argv[i], L"--prova")) G.prova = _wtoi(argv[++i]);
@@ -2617,12 +2970,18 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         else if (!wcscmp(argv[i], L"--testo")) { G.prova_testo = argv[++i]; }
         else if (!wcscmp(argv[i], L"--cerca")) { G.prova_cerca = argv[++i]; }
         else if (!wcscmp(argv[i], L"--feature")) { G.prova_feature = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--gruppo-a")) gruppi[0] = argv[++i];
+        else if (!wcscmp(argv[i], L"--gruppo-b")) gruppi[1] = argv[++i];
+        else if (!wcscmp(argv[i], L"--token-generati")) limite_token = argv[++i];
+        else if (!wcscmp(argv[i], L"--decadimento")) decadimento = argv[++i];
+        else if (!wcscmp(argv[i], L"--strati")) strati = argv[++i];
+        else if (!wcscmp(argv[i], L"--inizio")) inizio = argv[++i];
         else if (!wcscmp(argv[i], L"--forza")) { G.prova_forza = argv[++i]; }
         else if (!wcscmp(argv[i], L"--modelli")) { char *u = U8(argv[++i]); snprintf(G.dir_modelli, MAX_PATH, "%s", u); free(u); }
     }
     if (G.strato < 0 || G.strato >= CAT[G.modello].strati) G.strato = CAT[G.modello].strato_base;
 
-    if (G.prova && !apri_mistral) carica_subito = 1;
+    if (G.prova && !apri_mistral && !pod) carica_subito = 1;
     if (carica_subito) G.modello_scelto = 1;
     WNDCLASSEXW wc = {sizeof wc};
     wc.lpfnWndProc = proc; wc.hInstance = ist; wc.lpszClassName = L"Sonda";
@@ -2654,21 +3013,48 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
         SetWindowTextW(X.risposta,L"Salvatore Sanfilippo (1");
     }
     // L'ultimo modello usato in Token Explorer, se non era del catalogo e c'è ancora.
-    if (!apri_mistral && !carica_subito) {
+    if (!apri_mistral && !pod && !carica_subito) {
         char gguf[MAX_PATH]; ini_leggi(L"gguf", "", gguf, sizeof gguf);
         for (int i = 0; i < X.n_voci; i++) if (X.voci[i].mod < 0 && !_stricmp(X.voci[i].file, gguf)) { x_apri_file(gguf); break; }
     }
-    mostra_pagina(apri_token ? 4 : 0);
+    mostra_pagina(apri_token ? 4 : apri_steering ? 2 : 0);
     disponi();
     if (G.prova && prova_w && prova_h)
         SetWindowPos(h,NULL,0,0,prova_w,prova_h,SWP_NOMOVE|SWP_NOZORDER);
     if (G.prova_cerca) SetWindowTextW(G.cerca1, G.prova_cerca);
     if (G.prova_testo) { SetWindowTextW(G.testo, G.prova_testo); SetWindowTextW(G.prompt, G.prova_testo); }
     else if (G.prova) SetWindowTextW(G.testo, TR(L"Oggi al mercato il tonno rosso costava 38 euro al chilo, una follia.", L"Today at the market bluefin tuna cost 38 euros a kilo, crazy."));
-    if (G.prova_spegni) {
-        SendMessageW(G.modo_f, BM_SETCHECK, BST_UNCHECKED, 0); SendMessageW(G.modo_sp, BM_SETCHECK, BST_CHECKED, 0);
-        EnableWindow(G.forza, FALSE); EnableWindow(lbl_forza, FALSE);
+    // Coppie di esempio facoltative per un collegamento riproducibile, una frase per riga.
+    for (int j = 0; j < 2; j++) if (gruppi[j]) {
+        size_t n = wcslen(gruppi[j]);
+        wchar_t *testo = malloc((2*n+1)*sizeof *testo);
+        if (!testo) return 1;
+        size_t k = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (gruppi[j][i] == L'|') { testo[k++] = L'\r'; testo[k++] = L'\n'; }
+            else testo[k++] = gruppi[j][i];
+        }
+        testo[k] = 0; SetWindowTextW(j ? G.gruppo_b : G.gruppo_a, testo); free(testo);
     }
+    if (gruppi[0] && gruppi[1] && !G.prova_spegni)
+        SendMessageW(G.modo_ab, BM_SETCHECK, BST_CHECKED, 0);
+    if (G.prova_spegni) SendMessageW(G.tipo_st, CB_SETCURSEL, ST_SPEGNI, 0);
+    // Lo steering di prima (una feature, un solo strato) si apre solo chiedendolo per nome.
+    if (G.classico) SendMessageW(G.tipo_st, CB_SETCURSEL, ST_INIZIALE, 0);
+    else if (!G.prova_spegni) scegli_direzione(G.prova_feature != NULL);
+    if (pod) x_usa_remoto(1);
+    if (attenua) CheckRadioButton(G.win, ID_AGGIUNGI_ST, ID_ATTENUA_ST, ID_ATTENUA_ST);
+    opzioni_steering(1);
+    if (limite_token) SetWindowTextW(G.ntok, limite_token);
+    if (decadimento) SetWindowTextW(G.durata, decadimento);
+    if (inizio) SetWindowTextW(G.inizio, inizio);
+    int da, fino;
+    if (strati && swscanf(strati, L"%d-%d", &da, &fino) == 2) {
+        wchar_t n[16]; swprintf(n, 16, L"%d", da); SetWindowTextW(G.strato_da, n);
+        swprintf(n, 16, L"%d", fino); SetWindowTextW(G.strato_a, n);
+        G.strati_fascia = CAT[G.modello].strati;
+    }
+    if (G.modello == 0 && G.strato == 14 && !G.prova_feature) SetWindowTextW(G.feat3, L"25536");
     if (G.prova_feature) { SetWindowTextW(G.feat3, G.prova_feature); SetWindowTextW(G.feat4, G.prova_feature); }
     if (G.prova_forza) SetWindowTextW(G.forza, G.prova_forza);
     ShowWindow(h, G.prova ? SW_SHOWNOACTIVATE : (mostra==SW_SHOWMINIMIZED || mostra==SW_HIDE) ? mostra : SW_SHOWMAXIMIZED);
@@ -2677,8 +3063,12 @@ int WINAPI wWinMain(HINSTANCE ist, HINSTANCE prec, PWSTR cmd, int mostra) {
     if (apri_mistral) {
         if(G.prova) prova_fine();
         SetWindowTextW(G.win,L"Sonda  /  Predict  ·  DwarfStar");
-        stato(TR(L"Verifica l’alias SSH e premi Collega quando il Pod è pronto.",L"Check your SSH alias and click Connect when the Pod is ready."));
+        stato(TR(L"Verifica il profilo SSH e premi Collega quando il server è pronto.",L"Check your SSH profile and click Connect when the server is ready."));
         SetFocus(X.risposta); SendMessageW(X.risposta,EM_SETSEL,-1,-1);
+    }
+    else if (pod) {
+        stato(TR(L"Premi Genera quando il server è acceso.", L"Press Generate when the server is on."));
+        if (G.prova == 3) prova_avvia(); else SetFocus(G.prompt);
     }
     else if (apri_token && x_locale()) {
         if (G.prova == 9) prova_avvia();

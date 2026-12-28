@@ -6,7 +6,7 @@ kit=$(cd "$(dirname "$0")" && pwd)
 app="$HOME/ds4"
 pkg=/workspace/dwarfstar/ds4-dd23541-lab2.tar.gz
 sha=ec787b7e97b04522d0bda04a72d3e6287afa51857be7c3485891fecffce2bd0d
-for strumento in make gcc g++ nvcc nvidia-smi; do
+for strumento in make gcc g++ patch nvcc nvidia-smi; do
     command -v "$strumento" >/dev/null || { echo "Manca $strumento nel template CUDA." >&2; exit 1; }
 done
 sm=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader,nounits -i 0 | tr -d '. ')
@@ -34,6 +34,13 @@ if [[ ! -r ds4flash.gguf ]]; then
     mkdir -p gguf
     python3 "$kit/modello.py" "$app/gguf"
     ln -s "$app/gguf/NemoChonk-Nano-95B-A7B-Preview-Q8_0-Q2_K.gguf" ds4flash.gguf
+fi
+# Steering per Mistral 5: piccola aggiunta al motore, applicata una volta sola (originali in ds4.c.orig e ds4.h.orig).
+if ! grep -q ds4_session_sonda_strength ds4.h; then
+    tr -d '\r' < "$kit/steering.patch" > "$kit/steering.lf"
+    patch -p1 --dry-run --silent < "$kit/steering.lf" ||
+        { echo "La patch dello steering non si applica a questi sorgenti. Cartella lasciata intatta." >&2; exit 1; }
+    patch -p1 --backup < "$kit/steering.lf"
 fi
 install -m 644 "$kit/sonda_ds4.c" "$kit/sonda.mk" .
 make -j6 -f Makefile -f sonda.mk sonda-ds4 CUDA_ARCH="sm_$sm"

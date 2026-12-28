@@ -4,7 +4,7 @@ $opzioni = @('-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ClearAl
 $cartella = 'sonda-kit-' + [Guid]::NewGuid().ToString('N')
 & ssh.exe @opzioni -T $AliasSSH "mkdir -m 700 $cartella"
 if ($LASTEXITCODE) { throw 'Controlla alias, chiave e impronta SSH del Pod.' }
-$files = @('sonda.mk','sonda_ds4.c','prepara.sh','modello.py') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$files = @('sonda.mk','sonda_ds4.c','prepara.sh','modello.py','steering.patch') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & scp.exe @opzioni @files ($AliasSSH + ':' + $cartella + '/')
 if ($LASTEXITCODE) { throw 'Copia del kit non riuscita.' }
 & ssh.exe @opzioni -T $AliasSSH "bash $cartella/prepara.sh"

@@ -1,4 +1,5 @@
 #include "motore.h"
+#include "steering.h"
 
 #include "llama.h"
 #include "ggml.h"
@@ -27,6 +28,7 @@ typedef struct {
     char nome[32];      // tensore da catturare ("l_out-14"); vuoto = nessuno
     float *dati;
     int n_embd, n_token, max_token;
+    double *somme; int da, a, presi;   // fascia di strati: si somma solo l'ultimo token di ognuno
 } Cattura;
 
 // Modifica durante la generazione: llama.cpp si ferma dopo lo strato, noi cambiamo i vettori,
@@ -36,7 +38,19 @@ typedef struct {
     MotoreModifica fn; void *ud;
     int pos;                 // posizione del primo token del prossimo blocco
     float *buf; size_t cap;
+    const float *dir;
+    float forza;
+    int durata, passo, dim;
+    MotoreOperazione op;
+    int fascia, da, a;       // DwarfStar: dir ha una riga per strato e si interviene da..a
 } Modifica;
+
+// "l_out-16" -> 16, altrimenti -1
+static int strato_di(const char *nome) {
+    if (strncmp(nome, "l_out-", 6) || nome[6] < '0' || nome[6] > '9') return -1;
+    char *fine; long il = strtol(nome + 6, &fine, 10);
+    return *fine ? -1 : (int)il;
+}
 
 struct Motore {
     struct llama_model *model;
@@ -50,19 +64,30 @@ struct Motore {
     char calcolo[256];
     Cattura cat;
     Modifica mod;
+    const char *inizio;             // primo pezzo della risposta scelto da chi usa Sonda
     int32_t prefisso[N_CTX];
     int n_prefisso;
 };
 
 static bool gancio_gen(struct ggml_tensor *t, bool ask, void *ud) {
     Modifica *g = (Modifica *)ud;
-    if (ask) return g->fn && strcmp(t->name, g->nome) == 0;
-    if (!g->fn || strcmp(t->name, g->nome) != 0 || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) return true;
+    int il = g->fascia ? strato_di(t->name) : -1;
+    int mio = g->fascia ? il >= g->da && il <= g->a : !strcmp(t->name, g->nome);
+    if ((!g->fn && !g->dir) || !mio) return !ask;
+    if (ask) return true;
+    if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t) || t->ne[0] != g->dim) return true;
     int d = (int)t->ne[0], n = (int)t->ne[1];
     size_t byte = (size_t)n * d * sizeof(float);
     if (byte > g->cap) { free(g->buf); g->buf = malloc(byte); g->cap = g->buf ? byte : 0; if (!g->buf) return true; }
     ggml_backend_tensor_get(t, g->buf, 0, byte);
-    g->fn(g->buf, n, d, g->pos, g->ud);
+    if (g->dir) {
+        float scala = g->durata ? forza_iniziale(g->forza, g->passo, g->durata) : g->forza;
+        const float *dir = g->fascia ? g->dir + (size_t)il * d : g->dir;
+        if (g->op == MOTORE_SOMMA) aggiungi_direzione(g->buf, n, d, dir, scala);
+        else attenua_direzione(g->buf, n, d, dir, scala);
+        if (g->fascia) registra("steering: strato=%d passo=%d n=%d forza=%.6f", il, g->passo, n, scala);
+        else registra("steering: passo=%d n=%d forza=%.6f", g->passo, n, scala);
+    } else g->fn(g->buf, n, d, g->pos, g->ud);
     ggml_backend_tensor_set(t, g->buf, 0, byte);
     g->pos += n;
     return true;
@@ -71,11 +96,44 @@ static bool gancio_gen(struct ggml_tensor *t, bool ask, void *ud) {
 void motore_modifica(Motore *m, int strato, MotoreModifica fn, void *ud) {
     snprintf(m->mod.nome, sizeof m->mod.nome, "l_out-%d", strato);
     m->mod.ud = ud; m->mod.pos = 0;
-    m->mod.fn = fn;
+    m->mod.fn = fn; m->mod.dir = NULL; m->mod.dim = m->n_embd; m->mod.fascia = 0;
 }
+
+void motore_direzione(Motore *m, int strato, const float *dir, MotoreOperazione op, float forza, int durata) {
+    motore_modifica(m, strato, NULL, NULL);
+    if (!dir || forza == 0 || durata < 0) return;
+    m->mod.dir = dir;
+    m->mod.op = op;
+    m->mod.forza = forza;
+    m->mod.durata = durata;
+}
+
+void motore_dwarfstar(Motore *m, int da, int a, const float *dirs, float forza, int durata) {
+    motore_modifica(m, da, NULL, NULL);
+    if (!dirs || forza == 0 || durata < 0 || da < 0 || a < da || a >= m->n_strati) return;
+    m->mod.dir = dirs;
+    m->mod.op = MOTORE_PROIEZIONE;
+    m->mod.forza = forza;
+    m->mod.durata = durata;
+    m->mod.fascia = 1; m->mod.da = da; m->mod.a = a;
+}
+
+void motore_inizio(Motore *m, const char *testo) { m->inizio = testo; }
 
 static bool gancio(struct ggml_tensor *t, bool ask, void *ud) {
     Cattura *c = (Cattura *)ud;
+    if (c->somme) {
+        int il = strato_di(t->name);
+        if (il < c->da || il > c->a) return !ask;
+        if (ask) return true;
+        if (t->type != GGML_TYPE_F32 || t->ne[0] != c->n_embd) return true;
+        size_t riga = (size_t)c->n_embd * sizeof(float);
+        ggml_backend_tensor_get(t, c->dati, (size_t)(t->ne[1] - 1) * riga, riga);
+        double *s = c->somme + (size_t)il * c->n_embd;
+        for (int i = 0; i < c->n_embd; i++) s[i] += c->dati[i];
+        c->presi++;
+        return il < c->a;   // oltre la fascia non serve calcolare
+    }
     if (!c->nome[0]) return false;
     if (ask) return strcmp(t->name, c->nome) == 0;
     if (strcmp(t->name, c->nome) != 0 || t->type != GGML_TYPE_F32 || !c->dati) return true;
@@ -304,7 +362,7 @@ const float *motore_prevedi(Motore *m, const char *prompt, const int32_t *scelte
     int da = m->n_prefisso;
     if (!da || da >= n || memcmp(tok, m->prefisso, da * sizeof *tok)) {
         pulisci(m->gen);
-        m->mod.fn = NULL;
+        m->mod.fn = NULL; m->mod.dir = NULL;
         llama_set_adapter_cvec(m->gen, NULL, 0, m->n_embd, 0, 0);
         da = 0;
     }
@@ -329,7 +387,28 @@ float *motore_leggi(Motore *m, const int32_t *tok, int n_tok, int strato) {
     return out;
 }
 
+int motore_leggi_fascia(Motore *m, const int32_t *tok, int n_tok, int da, int a, double *somme) {
+    // un blocco solo (n_ubatch 512): l'ultima riga e' davvero l'ultimo token
+    if (n_tok <= 0 || n_tok > 512 || da < 0 || a < da || a >= m->n_strati) return 0;
+    pulisci(m->ctx);
+    Cattura *c = &m->cat;
+    c->dati = malloc(sizeof(float) * m->n_embd);
+    if (!c->dati) return 0;
+    c->da = da; c->a = a; c->presi = 0; c->somme = somme;
+    int r = llama_decode(m->ctx, llama_batch_get_one((int32_t *)tok, n_tok));
+    c->somme = NULL; free(c->dati); c->dati = NULL;
+    return r == 0 && c->presi == a - da + 1;
+}
+
 // ---------------------------------------------------------------- generazione
+// Il testo iniziale della risposta va in coda al prompt: fa parte del prefill, a forza piena.
+// Come in DwarfStar i segni speciali (</think> ecc.) valgono come tali.
+static int accoda_inizio(Motore *m, int32_t *tok, int n, int max) {
+    if (n <= 0 || !m->inizio || !*m->inizio) return n;
+    int k = llama_tokenize(m->vocab, m->inizio, (int)strlen(m->inizio), tok + n, max - n, false, true);
+    return k <= 0 ? -1 : n + k;
+}
+
 static uint32_t xorshift(uint32_t *s) { uint32_t x = *s; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return *s = x ? x : 1; }
 
 typedef struct { float p; int id; } Cand;
@@ -382,7 +461,32 @@ int motore_genera(Motore *m, const char *prompt, int strato, const float *vettor
                   MotorePezzo su_pezzo, void *ud, volatile int *stop) {
     int32_t *tok = malloc(sizeof(int32_t) * N_CTX);
     int n = motore_tokenizza(m, prompt, tok, N_CTX - max_nuovi - 1);
-    if (n <= 0) { free(tok); return -1; }
+    n = accoda_inizio(m, tok, n, N_CTX - max_nuovi - 1);
+    if (n <= 0) { m->mod.dir = NULL; free(tok); return -1; }
+    return genera_tok(m, tok, n, strato, vettore, max_nuovi, temperatura, seme, penalita, su_pezzo, ud, stop);
+}
+
+// Template ufficiale Qwen3 a turno singolo, senza ragionamento esplicito.
+// I token di controllo si interpretano solo nel template, mai nel testo dell'utente.
+int motore_tokenizza_qwen3(Motore *m, const char *testo, int32_t *tok, int max) {
+    const char *parti[] = {"<|im_start|>user\n", testo, "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"};
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (n >= max) return -1;
+        int k = llama_tokenize(m->vocab, parti[i], (int)strlen(parti[i]), tok + n, max - n, false, i != 1);
+        if (k <= 0) return -1;
+        n += k;
+    }
+    return n;
+}
+
+int motore_genera_qwen3(Motore *m, const char *prompt, int strato, const float *vettore,
+                         int max_nuovi, float temperatura, uint32_t seme, float penalita,
+                         MotorePezzo su_pezzo, void *ud, volatile int *stop) {
+    int32_t *tok = malloc(sizeof(int32_t) * N_CTX);
+    int n = tok ? motore_tokenizza_qwen3(m, prompt, tok, N_CTX - max_nuovi - 1) : -1;
+    n = accoda_inizio(m, tok, n, N_CTX - max_nuovi - 1);
+    if (n <= 0) { m->mod.dir = NULL; free(tok); return -1; }
     return genera_tok(m, tok, n, strato, vettore, max_nuovi, temperatura, seme, penalita, su_pezzo, ud, stop);
 }
 
@@ -416,7 +520,7 @@ static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *v
                       MotorePezzo su_pezzo, void *ud, volatile int *stop) {
     m->n_prefisso = 0;
     pulisci(m->gen);
-    m->mod.pos = 0;
+    m->mod.pos = m->mod.passo = 0;
     float *cv = NULL;
     if (vettore && strato >= 1 && strato < m->n_strati) {
         cv = calloc((size_t)m->n_embd * m->n_strati, sizeof(float));
@@ -431,6 +535,8 @@ static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *v
     int r = llama_decode(m->gen, llama_batch_get_one(tok, n));
     registra("genera: strato %d vettore %s, prompt %d token, decode=%d", strato, cv ? "si" : "no", n, r);
     if (cv) { double q = 0; for (int i = 0; i < m->n_embd; i++) q += (double)vettore[i] * vettore[i]; registra("  lunghezza vettore %.4f primo %.6f", sqrt(q), vettore[0]); }
+    // Lo strato finale può avere una sola riga di logit, anche con più token.
+    if (m->mod.dir && !m->mod.pos) r = -1;
     int prodotti = 0;
     while (r == 0 && prodotti < max_nuovi && !(stop && *stop)) {
         memcpy(logit, llama_get_logits_ith(m->gen, -1), sizeof(float) * m->n_vocab);
@@ -454,11 +560,17 @@ static int genera_tok(Motore *m, int32_t *tok, int n, int strato, const float *v
             su_pezzo(out, ud);
             memmove(acc, acc + ok, n_acc - ok); n_acc -= ok;
         }
+        // Conta solo le scelte del campionatore, mai i blocchi di prefill o i pezzi UTF-8.
+        if (m->mod.dir && m->mod.durata && prodotti >= m->mod.durata) m->mod.dir = NULL;
+        m->mod.passo = prodotti;
+        int prima = m->mod.pos;
         r = llama_decode(m->gen, llama_batch_get_one(&tok[n - 1], 1));
+        if (m->mod.dir && m->mod.pos == prima) r = -1;
     }
     llama_set_adapter_cvec(m->gen, NULL, 0, m->n_embd, 0, 0);
+    m->mod.dir = NULL;
     free(cv); free(logit); free(tok);
-    return prodotti;
+    return r == 0 ? prodotti : -1;
 }
 
 const char *motore_processore(void) {
